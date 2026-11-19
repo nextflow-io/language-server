@@ -18,7 +18,7 @@ nextflow.lsp/
 │   ├── DocumentStore          # open documents
 │   ├── Workspace              # folders + default project, routing, event handling, slices, progress
 │   ├── WorkspaceRoute         # builds what a request needs, creates its context
-│   ├── Project                # entries of one workspace folder, its two compilers, freshness queries
+│   ├── Project                # entries of one workspace folder, its lib/ index, freshness queries
 │   ├── FileEntry              # build state of one file
 │   ├── DependencyGraph        # reverse dependency index; transitive dependents; strongly connected components
 │   ├── Builder                # rebuilds a dependency-closed batch from text
@@ -27,14 +27,13 @@ nextflow.lsp/
 │   ├── PluginSpecs            # per-registry cache of plugin specs; PluginRegistryClient, LocalPluginRegistryClient, HttpPluginRegistryClient
 │   ├── ProjectHandle          # ProjectView of a request; ScriptEntryView, ConfigEntryView
 │   └── FileKind, FileAccess, Uris, Settings   # file kinds, injectable I/O, canonical URIs, settings parsing
-├── ast/                       # read-only views for providers (ProjectView, AstView, ScriptView, ConfigView), AST helpers
-├── compiler/                  # LanguageServerCompiler: nf-lang compiler for scripts (lib/ on the classpath) and configs
+├── ast/                       # read-only views for providers (ProjectView, AstView, ScriptView, ConfigView), Located, EntryDiagnostic
 ├── services/                  # provider interfaces, LanguageServerConfiguration, ErrorReportingMode
 │   ├── script/                # Script*Provider, preview providers, and the script analysis visitors that Builder runs
 │   │   └── dag/               # DataflowVisitor → Graph → MermaidRenderer, for the DAG preview
 │   └── config/                # Config*Provider, and the config analysis visitors that Builder runs
 ├── spec/                      # PluginRef, PluginSpec; ConfigSpecFactory, ScriptSpecFactory
-└── util/                      # Includes, JsonUtils, LanguageServerUtils, Logger, Positions
+└── util/                      # JsonUtils, LanguageServerUtils (offsets ↔ LSP positions), Logger, Positions
 ```
 
 Outside `src/main`: `src/spec` holds `SpecWriter`, which the `buildSpec` task runs to generate the core `definitions.json`. `gradle/bundle.gradle` builds the standalone bundle per platform, with the launcher `src/bundle/nextflow-lsp`, which trains the AOT cache by running `AotTraining` on a copy of nf-core/methylseq that the build clones.
@@ -45,7 +44,7 @@ Outside `src/main`: `src/spec` holds `SpecWriter`, which the `buildSpec` task ru
 |---|---|---|
 | lsp4j reader | `NextflowLanguageServer` handlers: canonicalize the URI, `Engine.submit` or `Engine.request`, return. Also the callbacks of client requests. | touch engine state, block, or do I/O |
 | `nextflow-engine` | every mailbox task and timer: events, requests, background slices, analysis, provider bodies, publishing diagnostics | wait on anything but its own read-pool futures |
-| read pool (`ForkJoinPool`, `cores − 1` clamped to 1–4) | `Builder` file reads and parsing | touch engine state, analyse |
+| read pool (`ForkJoinPool`, `cores − 1` clamped to 1–4) | `Builder` file reads, parsing (`Module.parse`, `ConfigModule.parse`), and the `lib/` index | touch engine state, analyse |
 | `nextflow-io-N` (4) | directory walks | touch engine state; it returns an `Event` |
 | `nextflow-fetch-N` (2) | plugin spec fetches (installed plugins, then registry) | touch engine state; it returns an `Event` |
 
@@ -72,7 +71,7 @@ flowchart TB
     PR -->|response| C
     IO[io pool: walk] -->|Event| Q
     F[fetch pool: registry] -->|Event| Q
-    RP[read pool] -->|source units| B
+    RP[read pool] -->|parsed files| B
 ```
 
 Events only bump input versions; nothing is built when an event is applied. Files are built by requests, for what they need, and by background slices: immediately while a project is indexing or requests are parked, and after the debounce (`Engine.DEFAULT_DEBOUNCE`) otherwise.
@@ -118,34 +117,35 @@ Engine                                    # engine thread
 `Builder.build` rebuilds every entry of a batch from its current text, in these stages:
 
 1. **Keep unchanged**: an entry whose text, include targets and other inputs are unchanged keeps its last build.
-2. **Read and parse** each file (on the read pool), and discover its includes; the stale closure of each include target joins the batch, until the batch is closed.
-3. **Analyse** the batch in post-order, dependencies first: configs, then script includes, names, and type checking.
-4. **Index** the AST for providers (node parents and owners).
+2. **Read and parse** each file with nf-lang (on the read pool), and discover its includes from the AST, also of a file with syntax errors; the stale closure of each include target joins the batch, until the batch is closed.
+3. **Analyse** the batch: each config file on its own (`ConfigResolver`, then the config checks), then the scripts of the batch together, with one new nf-lang `ScriptAnalysis` that is also given the scripts they include from outside the batch (fresh, as last built), transitively. The names of a script with syntax errors are resolved as far as possible; only its syntax errors are reported. Then the checks of the language server (plugin includes, parameter schema).
+4. **Store** the parsed file, its diagnostics and the analysis results (`Resolution`, `Typing`, and the analysis for on-demand queries) on the entry. Node parents are computed on first use.
 5. **Commit** new stamps and dependency edges, then collect dependency-only entries that no workspace entry reaches any more.
 
 - **Dependency edges.** A script depends on every path its includes could resolve to, and, if it has a `plugin/` include, on its governing configs: the `nextflow.config` of each ancestor directory up to the project root (in the default project, only those that are open or already loaded). It uses the plugins of the nearest one that declares any. A config depends on its `includeConfig` targets. Missing paths are recorded with `FileEntry.MISSING`.
 - **Freshness.** `Project.isFresh` checks the whole closure each time. Nothing is cached, so there is nothing to invalidate; `DependencyGraph.transitiveDependents` only orders work.
 - **Indexing.** `Project.IndexStatus` goes `NOT_STARTED` → `WALKING` (on the io pool) → `BUILDING` (the walked files are added unbuilt, and files that are gone are released) → `READY` (every entry is fresh). The default project starts `READY`. `IndexProgress` runs from the first project that starts indexing until none is indexing.
-- **Errors.** An exception in one file's stage sets `internalError` on that file only; an exception for the whole batch marks the batch built with no AST, so it is not rebuilt in a loop.
-- **Diagnostics.** `DiagnosticsLedger.publish` converts each URI owner's errors and warnings under the `ErrorReportingMode` and sends them only if they differ from the last publish. An unbuilt owner keeps the last publish; a URI with no owner that had diagnostics gets one empty publish.
+- **Errors.** An exception in one file's stage sets `internalError` on that file only. An nf-lang analysis fails as a whole, so if the analysis of the batch's scripts throws, each script is analysed again on its own, with its includes, and only the scripts whose analysis throws get an internal error (also the scripts that include such a script). An exception for the whole batch marks the batch built with no AST, so it is not rebuilt in a loop.
+- **Diagnostics.** `DiagnosticsLedger.publish` converts each URI owner's diagnostics under the `ErrorReportingMode` (errors from `ERRORS`, warnings from `WARNINGS`, the hints of paranoid checks as information in `PARANOID`) and sends them only if they differ from the last publish. A diagnostic covers the full span that nf-lang reports, and its secondary labels become related information. An unbuilt owner keeps the last publish; a URI with no owner that had diagnostics gets one empty publish.
+- **`lib/`.** Scripts are not compiled against `lib/`: the build indexes the class names declared there (`LibIndex`), and a name that `lib/` may declare resolves to an opaque class, with no members. Any change under `lib/` drops the project's index and bumps every script.
 - **Plugin specs.** `PluginSpecs.lookup` returns the cached spec, or starts a fetch and reports it as pending; while it is pending, a plugin include is not reported as missing and unknown non-core config scopes are not reported. A fetched spec bumps the entries that looked it up. A failed fetch is retried at most once per `PluginSpecs.RETRY_INTERVAL`.
 
 ## Feature providers
 
-Providers implement the interfaces in `services` and are created per request in `NextflowLanguageServer` with a view from the `RequestContext`: a script provider gets a `ScriptView` (`ProjectView.scripts()`), a config provider a `ConfigView` (`ProjectView.configView()`), and `ConfigPreviewProvider` both. The files that the request's need covers are fresh; other files are as last built, so a `Need.FILE` request can see stale dependents. Providers that loop over the workspace take the `CancelChecker`. Results are mapped back to client URIs with `ClientUris`.
+Providers implement the interfaces in `services` and are created per request in `NextflowLanguageServer` with a view from the `RequestContext`: a script provider gets a `ScriptView` (`ProjectView.scripts()`), a config provider a `ConfigView` (`ProjectView.configView()`), and `ConfigPreviewProvider` both. The files that the request's need covers are fresh; other files are as last built, so a `Need.FILE` request can see stale dependents. A view hands out nodes with their file (`Located`), since node ids are unique only within a file, and nodes and symbols are compared by identity, never with `equals`, which is deep for records. On-demand queries (`ScriptView.getAnalysis`) are made only for fresh files. Providers that loop over the workspace take the `CancelChecker`. Results are mapped back to client URIs with `ClientUris`.
 
 ## Invariants
 
 - **Engine state is touched only on the engine thread**, because nothing in `engine` is locked; engine entry points check the thread and throw otherwise.
 - **Reader-thread handlers only canonicalize and submit**, so that the reader never blocks and messages enter the mailbox in client order.
 - **Pool work captures only immutable copies and returns an `Event` on every path**, because results re-enter the engine only through the mailbox, and a walk that never returns leaves its folder indexing and its parked requests waiting.
-- **Analysis runs on the engine thread**, because it writes across files and shares non-thread-safe caches. Parsing runs on the read pool, because it touches only its own source unit.
-- **An analysed AST is never analysed again**: a rebuild parses a new `SourceUnit` from text, because the nf-lang phases are not idempotent.
+- **Analysis runs on the engine thread**, because nf-lang analyses and their on-demand queries fill caches that are not thread-safe. Parsing runs on the read pool, because it is pure.
+- **ASTs are immutable and analysis results live in side tables of the build that made them**, so a build can analyse the parsed scripts of fresh dependencies again, and a request reads the tables of the last build of each file.
 - **A batch is dependency-closed and each stage runs over the whole batch in post-order**, because dependents read the resolved names and inferred types of their dependencies.
 - **Every path an include could resolve to is a dependency, present or not**, because creating or deleting a file is detected only through these edges.
 - **An input other than the text is bumped with `Project.bump`, not `Project.bumpText`**, because otherwise an entry with the same text keeps its previous build.
 - **Input versions and stamps come from one shared sequence** (`Workspace.nextSeq`), so that a stamp that a dependent recorded never repeats.
-- **Compiler sources mirror the built entries**, because include resolution looks up included modules in the compiler.
+- **The analysis of a batch is given every script that its scripts include, transitively** (the parsed scripts of the batch, and the last build of the others), because nf-lang reads no file itself: an include that it is not given is not found.
 - **Code that holds a `FileEntry` checks that it is still the project's entry before mutating it**, because a build or a walk can release or replace the entry.
 - **Whenever a request is parked, background work is scheduled**, because only background slices resume parked requests.
 - **Diagnostics are sent only through `DiagnosticsLedger`**, because it deduplicates publishes and gives each URI exactly one owner.

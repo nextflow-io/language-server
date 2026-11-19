@@ -14,7 +14,7 @@ Terms of the language server. Nextflow language terms (process, workflow, config
 : A folder that the client opens as part of its workspace. Each one maps to a project.
 
 **Project**
-: The files of one workspace folder, with a script compiler, a config compiler, and a dependency graph. Files outside every workspace folder belong to the **default project**, which has no root and is never indexed.
+: The files of one workspace folder, with the index of its `lib/` classes and a dependency graph. Files outside every workspace folder belong to the **default project**, which has no root and is never indexed.
 
 **Document store**
 : The open documents (text, version, client URI), keyed by canonical URI. An open document's text takes precedence over the file on disk.
@@ -31,7 +31,7 @@ Terms of the language server. Nextflow language terms (process, workflow, config
 ## Builds
 
 **Build**
-: One run of the `Builder` over a batch: it parses each file from its text, analyses it, and commits the result. A build never re-analyses an AST that was already analysed. See [Internals](docs/internals.md#builds).
+: One run of the `Builder` over a batch: it parses each file from its text, analyses it, and commits the result. The scripts of a batch are analysed together by a new nf-lang analysis, which is also given the scripts they include. See [Internals](docs/internals.md#builds).
 
 **Batch**
 : The stale entries that one build processes, closed over their stale dependencies.
@@ -79,7 +79,7 @@ Terms of the language server. Nextflow language terms (process, workflow, config
 ## Distribution
 
 **nf-lang**
-: The Nextflow module that provides the parser, the AST, and the analysis passes for scripts and config files. Built from a Nextflow checkout in `../nextflow`.
+: The Nextflow module that provides the parser, the AST, and the analysis for scripts and config files. Version `26.11.0-edge` is published from a Nextflow checkout (`NF_LANG_DIR`) to a dedicated local Maven repository by `make nf-lang`.
 
 **Standalone bundle**
 : The release package for one platform: the shadow jar, a `jlink` runtime, and a launcher. See [ADR 20261021](docs/adr/20261021-standalone-bundle-aot-cache.md).

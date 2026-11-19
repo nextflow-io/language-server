@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The Nextflow language server: an LSP server for Nextflow scripts and config files, written in Java on lsp4j. Parsing and analysis come from the nf-lang module of Nextflow, built from a checkout in `../nextflow`. Building, releasing, and the `make` targets are in [CONTRIBUTING.md](CONTRIBUTING.md).
+The Nextflow language server: an LSP server for Nextflow scripts and config files, written in Java on lsp4j. Parsing and analysis come from the nf-lang module of Nextflow, published from a Nextflow checkout (`NF_LANG_DIR`) by `make nf-lang`. Building, releasing, and the `make` targets are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Docs
 
