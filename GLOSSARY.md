@@ -85,7 +85,7 @@ Terms of the language server. Nextflow language terms (process, workflow, config
 : `language-server-all.jar`: the server with all of its runtime dependencies (nf-lang, lsp4j, Gson), and no Groovy. It runs on Java 17 or later.
 
 **Standalone bundle**
-: The release package for one platform: the shadow jar, a `jlink` runtime of the JDK modules it needs, and a launcher. See [ADR 20261021](docs/adr/20261021-standalone-bundle-aot-cache.md).
+: The release package for one platform: the shadow jar, a `jlink` runtime of the Java SE modules, and a launcher. See [ADR 20261021](docs/adr/20261021-standalone-bundle-aot-cache.md).
 
 **Launcher**
 : The `bin/nextflow-lsp` script of the bundle, which starts the bundled JVM and creates the AOT cache on first run.

@@ -2,7 +2,7 @@
 //
 //   build/bundle/nextflow-language-server-<version>-<os>-<arch>/
 //     bin/nextflow-lsp              launcher (JVM options: NXF_LSP_JAVA_OPTS)
-//     runtime/                      jlink image of the JDK modules found by jdeps
+//     runtime/                      jlink image of the JDK modules found by jdeps, plus java.se
 //     lib/language-server-all.jar
 //     lib/training/                 AOT training workspace (nf-core/methylseq)
 //
@@ -339,8 +339,9 @@ final jdeps = tasks.register('jdeps', JdepsModules) {
     classpath.from(tasks.named('shadowJar'))
     jdkHome = hostJdk
     release = javaVersion
-    // jdeps finds every module: nothing is loaded only via ServiceLoader
-    extraModules = []
+    // java.se: nf-lang resolves the JDK classes that scripts name by reflection, and reports
+    // a missing `java.*` class as undefined, so every Java SE module must be in the image
+    extraModules = ['java.se']
     modulesFile = layout.buildDirectory.file('jdeps/modules.txt')
 }
 
@@ -362,7 +363,9 @@ final bundleTars = targets.keySet().collect { target ->
         modulesFile = jdeps.flatMap { it.modulesFile }
         hostJdkHome = hostJdk
         targetJdkHome = jdks[target].flatMap { it.jdkHome }
-        excludeFiles = []
+        // java.desktop classes are only reflected, never initialized, so its native libs
+        // (AWT, fonts, imaging, sound) are never loaded
+        excludeFiles = ['/java.desktop/lib/**']
         outputDirectory = layout.buildDirectory.dir("jlink/$target")
     }
 
