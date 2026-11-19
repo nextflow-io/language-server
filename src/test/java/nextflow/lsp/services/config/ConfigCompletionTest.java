@@ -175,6 +175,26 @@ class ConfigCompletionTest {
     }
 
     @Test
+    void provideEachBuiltInNameOnceInsideClosure() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process {
+                cpus = { 1 }
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(1, 13));
+
+        // the process scope and the config scope both declare these names
+        assertThat(completions).extracting(CompletionItem::getLabel).contains("task");
+        assertThat(completions).filteredOn(item -> "projectDir".equals(item.getLabel())).hasSize(1);
+        assertThat(completions).filteredOn(item -> "env".equals(item.getLabel())).hasSize(1);
+        // overloads are distinct items
+        assertThat(completions).filteredOn(item -> "println".equals(item.getLabel())).hasSize(2);
+    }
+
+    @Test
     void noCompletionsForFileThatIsNotOpen() {
         var server = TestServer.start();
 

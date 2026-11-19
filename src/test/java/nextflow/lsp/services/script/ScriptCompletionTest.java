@@ -337,6 +337,55 @@ class ScriptCompletionTest {
     }
 
     @Test
+    void completeVariablesOfClosureBodyAfterItsLastStatement() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                channel.of(1).map { v ->
+                    def w = v
+
+                }
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(3, 8));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).contains("v", "w");
+    }
+
+    @Test
+    void excludeClosureParamsAfterTheClosure() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                channel.of(1).map { v -> v }
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(1, 32));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).doesNotContain("v");
+    }
+
+    @Test
+    void noItemForMissingNameOfIncompleteDeclaration() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                def x = 1
+                def 
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(2, 8));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).contains("x").doesNotContain("");
+    }
+
+    @Test
     void noCompletionsInsideComment() {
         var server = TestServer.start();
         var uri = getUri("main.nf");

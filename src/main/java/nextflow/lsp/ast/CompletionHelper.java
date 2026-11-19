@@ -248,10 +248,11 @@ public class CompletionHelper {
     public void addItemsFromScope(Scope scope, Function<Symbol.Local,Type> typeOf, String namePrefix) {
         var names = new HashSet<String>();
         var dsls = new HashSet<TypeDecl>();
+        var members = new HashSet<String>();
         while( scope != null ) {
             if( !addLocalVariables(scope, typeOf, names, namePrefix) )
                 return;
-            if( !addItemsFromDslScope(scope, dsls, namePrefix) )
+            if( !addItemsFromDslScope(scope, dsls, members, namePrefix) )
                 return;
             scope = scope.parent();
         }
@@ -260,7 +261,8 @@ public class CompletionHelper {
     private boolean addLocalVariables(Scope scope, Function<Symbol.Local,Type> typeOf, Set<String> names, String namePrefix) {
         for( var variable : scope.variables() ) {
             var name = variable.name();
-            if( !name.startsWith(namePrefix) || !names.add(name) )
+            // the missing name of an incomplete declaration is empty
+            if( name.isEmpty() || !name.startsWith(namePrefix) || !names.add(name) )
                 continue;
             var item = new CompletionItem(name);
             item.setKind(CompletionItemKind.Variable);
@@ -271,23 +273,31 @@ public class CompletionHelper {
         return true;
     }
 
-    private boolean addItemsFromDslScope(Scope scope, Set<TypeDecl> dsls, String namePrefix) {
+    /**
+     * Add the built-in names of a DSL scope. A member that an inner DSL
+     * scope already declares with the same signature is added once.
+     */
+    private boolean addItemsFromDslScope(Scope scope, Set<TypeDecl> dsls, Set<String> members, String namePrefix) {
         for( var method : scope.extraMethods() ) {
-            if( !addItemForMethod(method, namePrefix) )
+            if( members.add(signature(method)) && !addItemForMethod(method, namePrefix) )
                 return false;
         }
         var dsl = scope.dsl();
         if( dsl == null || !dsls.add(dsl) )
             return true;
         for( var property : dsl.allProperties() ) {
-            if( !addItemForProperty(property, namePrefix) )
+            if( members.add(property.name()) && !addItemForProperty(property, namePrefix) )
                 return false;
         }
         for( var method : dsl.allMethods() ) {
-            if( !addItemForMethod(method, namePrefix) )
+            if( members.add(signature(method)) && !addItemForMethod(method, namePrefix) )
                 return false;
         }
         return true;
+    }
+
+    private static String signature(MethodDecl method) {
+        return method.name() + "(" + Labels.paramsLabel(method.params()) + ")";
     }
 
     private static CompletionItemLabelDetails typeDetails(Type type) {

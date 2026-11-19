@@ -168,6 +168,13 @@ public class ConfigCompletionProvider implements CompletionProvider {
             //              ^
             log.debug("completion constructor call");
         }
+        else if( offsetNode instanceof Expr.Closure closure ) {
+            // e.g. a blank line after the last statement of a closure,
+            // which is outside of its body, or the end of the closure
+            log.debug("completion closure");
+            var node = offset >= closure.span().end() ? nodeStack.get(1) : closure.body() != null ? closure.body() : closure;
+            addItemsFromScope(node, "");
+        }
         else {
             log.debug("completion " + offsetNode.getClass().getSimpleName());
             addItemsFromScope(offsetNode, "");
