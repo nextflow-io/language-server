@@ -25,6 +25,7 @@ import nextflow.lang.ast.Expr;
 import nextflow.lang.ast.Name;
 import nextflow.lang.ast.Node;
 import nextflow.lang.ast.Nodes;
+import nextflow.lang.ast.Param;
 import nextflow.lang.ast.TypeRef;
 import nextflow.lang.resolve.Symbol;
 import org.eclipse.lsp4j.jsonrpc.CancelChecker;
@@ -35,7 +36,9 @@ import org.eclipse.lsp4j.jsonrpc.CancelChecker;
  * A script declaration is matched by the file, kind and name of the
  * declaration that a symbol refers to, so that a stale file, which
  * refers to a superseded declaration of a rebuilt file, still finds it.
- * Locals and built-in declarations are matched by identity.
+ * Locals and built-in declarations are matched by identity, and
+ * declarations without symbols (record fields, params of a params block,
+ * workflow outputs) by the definition of each node with their name.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
@@ -56,10 +59,13 @@ public final class References {
     public static List<Located<Node>> find(ScriptView view, Definition target, boolean includeDeclaration, CancelChecker cancelChecker) {
         var result = new ArrayList<Located<Node>>();
         var source = target instanceof Definition.Source s ? s : null;
-        if( source != null && includeDeclaration && isDeclaration(source) )
+        if( source != null && includeDeclaration && isDeclaration(source) ) {
             result.add(new Located<>(source.uri(), source.node()));
+            for( var overload : overloads(view, source) )
+                result.add(new Located<>(source.uri(), overload));
+        }
 
-        // a local is referenced only in its own file
+        // a local or a declaration without key is referenced only in its own file
         var key = source != null ? keyOf(view, source) : null;
         var uris = source != null && key == null ? List.of(source.uri()) : view.getUris();
         var count = new int[1];
@@ -81,6 +87,23 @@ public final class References {
         return result;
     }
 
+    /**
+     * Get the other functions with the name of a function in its script,
+     * which share its references, since a call or include refers to a
+     * function by name.
+     */
+    private static List<Decl> overloads(ScriptView view, Definition.Source source) {
+        if( !(source.node() instanceof Decl.Function function) )
+            return List.of();
+        var root = view.getScriptFile(source.uri());
+        if( root == null || root.decls().stream().noneMatch(d -> d == function) )
+            return List.of();
+        var name = function.name().text();
+        return root.decls().stream()
+            .filter(d -> d != function && d instanceof Decl.Function f && f.name().text().equals(name))
+            .toList();
+    }
+
     private static boolean isDeclaration(Definition.Source source) {
         return source.name() != null || source.node() instanceof Decl;
     }
@@ -93,6 +116,8 @@ public final class References {
                 return key != null && key.equals(keyOf(symbol));
             if( node instanceof TypeRef.Named tr && isType(source) && tr.name().text().equals(source.name().text()) )
                 return Definition.same(target, Definitions.of(view, uri, node));
+            if( isMember(node) && source.name() != null && isNamed(node, source.name().text()) )
+                return Definition.same(target, Definitions.of(view, uri, node));
             return false;
         }
 
@@ -102,8 +127,9 @@ public final class References {
                 return builtin.property() == p.property();
             if( target instanceof Definition.Type t )
                 return builtin.type() == t.type();
-            if( target instanceof Definition.Method m && builtin.methods().contains(m.method()) )
-                return builtin.methods().size() == 1 || Definition.same(target, Definitions.of(view, uri, node));
+            // the overloads of a function share its references, like those of a script function
+            if( target instanceof Definition.Method m )
+                return builtin.methods().contains(m.method());
             return false;
         }
         if( symbol != null )
@@ -112,6 +138,19 @@ public final class References {
         if( name == null || !name.equals(builtinName(target)) )
             return false;
         return Definition.same(target, Definitions.of(view, uri, node));
+    }
+
+    /**
+     * Check whether a node may refer to a record field, a param of a
+     * params block or a workflow output, which have no symbols.
+     */
+    private static boolean isMember(Node node) {
+        return node instanceof Expr.Property || node instanceof Param || node instanceof Decl.WorkflowOutput;
+    }
+
+    private static boolean isNamed(Node node, String name) {
+        var result = referenceName(node, -1);
+        return result != null && result.text().equals(name);
     }
 
     private static boolean isType(Definition.Source source) {
@@ -153,6 +192,14 @@ public final class References {
         }
         if( node instanceof Decl decl && isTopLevel(view, source.uri(), decl) )
             return declKey(source.uri(), decl);
+        // a record field is referenced wherever the record is
+        if( node instanceof Param field ) {
+            var root = view.getScriptFile(source.uri());
+            for( var decl : root != null ? root.decls() : List.<Decl>of() ) {
+                if( decl instanceof Decl.RecordType rt && rt.fields().stream().anyMatch(f -> f == field) )
+                    return source.uri() + "|Field|" + rt.name().text() + "." + field.name().text();
+            }
+        }
         return null;
     }
 

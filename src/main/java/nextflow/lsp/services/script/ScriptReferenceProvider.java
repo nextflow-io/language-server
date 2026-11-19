@@ -84,6 +84,12 @@ public class ScriptReferenceProvider implements ReferenceProvider, RenameProvide
         if( !(target.definition() instanceof Definition.Source source) || source.name() == null )
             return null;
 
+        // record fields and params are also named where they are given
+        // (record() arguments, config files, the command line)
+        var parent = ast.getParent(source.uri(), source.node());
+        if( parent instanceof Decl.RecordType || parent instanceof Decl.Params )
+            return null;
+
         var changes = new LinkedHashMap<String,List<TextEdit>>();
         for( var ref : references(uri, target, true) ) {
             var edit = getTextEdit(ref, target.name(), newName);

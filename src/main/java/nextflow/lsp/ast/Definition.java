@@ -57,7 +57,8 @@ public sealed interface Definition {
     /**
      * A declaration in a script of the workspace: a top-level
      * declaration, a param or local variable (its binder), an enum
-     * constant, or the entry workflow of an included pipeline.
+     * constant, a record field, a param of a params block, a workflow
+     * output, or the entry workflow of an included pipeline.
      *
      * @param uri the script that declares it
      * @param node the declaration or binder
@@ -66,11 +67,31 @@ public sealed interface Definition {
      */
     record Source(URI uri, Node node, Name name) implements Definition {}
 
-    /** A method of the standard library or of a plugin. */
-    record Method(MethodDecl method) implements Definition {}
+    /**
+     * A method of the standard library or of a plugin.
+     *
+     * @param method the declared method
+     * @param signature the method as called in a typed script, with the
+     *     types bound by the call, or else the declared method
+     */
+    record Method(MethodDecl method, MethodDecl signature) implements Definition {
+
+        public Method(MethodDecl method) {
+            this(method, method);
+        }
+    }
 
     /** A property of the standard library: a constant, namespace or field. */
     record Property(PropertyDecl property) implements Definition {}
+
+    /**
+     * A property without a declaration, such as a key of a map or a
+     * field of an anonymous record.
+     *
+     * @param name
+     * @param type the type of the property, if known
+     */
+    record Member(String name, nextflow.lang.types.Type type) implements Definition {}
 
     /** A type of the standard library, or a class of {@code lib/}. */
     record Type(TypeDecl type) implements Definition {}

@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 
 import nextflow.lang.ast.ConfigFile;
+import nextflow.lang.ast.Expr;
 import nextflow.lang.ast.Node;
 import nextflow.lang.ast.NodeMap;
 import nextflow.lang.ast.Nodes;
@@ -151,7 +152,16 @@ abstract class EntryView implements AstView {
         var entry = entry(uri);
         if( entry == null )
             return null;
-        return nodeAt(entry.root(), LanguageServerUtils.toOffset(entry.source(), position));
+        var offset = LanguageServerUtils.toOffset(entry.source(), position);
+        var result = nodeAt(entry.root(), offset);
+        // the `$` of an interpolated variable (`"$x"`) refers to the variable
+        var text = entry.source().text();
+        if( result instanceof Expr.InterpStr && offset < text.length() && text.charAt(offset) == '$' ) {
+            var next = nodeAt(entry.root(), offset + 1);
+            if( next instanceof Expr.Ident )
+                result = next;
+        }
+        return result;
     }
 
     /**

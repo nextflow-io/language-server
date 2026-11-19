@@ -106,6 +106,36 @@ class ConfigHoverTest {
     }
 
     @Test
+    void getHoverHintForOptionWhenHoveringOverItsValue() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process.cpus = 2
+            """);
+        var value = getHoverHint(server, uri, new Position(0, 15));
+
+        assertThat(value).startsWith("`process.cpus (Integer)`");
+    }
+
+    @Test
+    void getHoverHintForClosureParamAndParam() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            params.outdir = 'results'
+            process.ext.prefix = { name -> name }
+            trace.file = "${params.outdir}/trace.txt"
+            """);
+        var closureParam = getHoverHint(server, uri, new Position(1, 31));
+        var param = getHoverHint(server, uri, new Position(2, 23));
+
+        assertThat(closureParam).isEqualTo("```nextflow\nname\n```\n");
+        assertThat(param).isEqualTo("```nextflow\noutdir\n```\n");
+    }
+
+    @Test
     void getHoverHintForPluginConfigScope() {
         var server = TestServer.start();
         var uri = getUri("nextflow.config");

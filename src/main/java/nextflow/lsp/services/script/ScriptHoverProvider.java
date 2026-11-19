@@ -21,6 +21,7 @@ import java.util.List;
 import nextflow.lang.ast.Decl;
 import nextflow.lang.ast.Expr;
 import nextflow.lang.ast.Node;
+import nextflow.lang.ast.Param;
 import nextflow.lsp.ast.AstView;
 import nextflow.lsp.ast.Definition;
 import nextflow.lsp.ast.Definitions;
@@ -58,6 +59,10 @@ public class ScriptHoverProvider implements HoverProvider {
             return null;
 
         var offsetNode = nodeStack.get(0);
+        // the value of a named argument, feature flag or param shows its definition
+        var parent = nodeStack.size() > 1 ? nodeStack.get(1) : null;
+        if( isLiteral(offsetNode) && (parent instanceof Expr.NamedArg || parent instanceof Decl.FeatureFlag || parent instanceof Param) )
+            offsetNode = parent;
         var definition = Definitions.of(ast, uri, offsetNode);
 
         // don't show the hover hint of a declaration in its own body
@@ -92,6 +97,12 @@ public class ScriptHoverProvider implements HoverProvider {
         if( value.isEmpty() )
             return null;
         return new Hover(new MarkupContent(MarkupKind.MARKDOWN, value));
+    }
+
+    static boolean isLiteral(Node node) {
+        return node instanceof Expr.StrLit || node instanceof Expr.InterpStr
+            || node instanceof Expr.IntLit || node instanceof Expr.FloatLit
+            || node instanceof Expr.BoolLit || node instanceof Expr.NullLit;
     }
 
     private static boolean isEntryWorkflow(Definition definition) {

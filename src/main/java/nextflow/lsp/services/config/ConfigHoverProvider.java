@@ -22,6 +22,7 @@ import java.util.stream.Collectors;
 
 import nextflow.config.spec.SpecNode;
 import nextflow.lang.ast.ConfigStmt;
+import nextflow.lang.ast.Expr;
 import nextflow.lang.ast.Name;
 import nextflow.lang.ast.Node;
 import nextflow.lang.types.Stdlib;
@@ -93,6 +94,9 @@ public class ConfigHoverProvider implements HoverProvider {
     }
 
     private String getHoverContent(URI uri, List<Node> nodeStack, SpecNode.Scope spec) {
+        // a literal value shows the option that it is assigned to
+        if( nodeStack.size() > 1 && isLiteral(nodeStack.get(0)) && nodeStack.get(1) instanceof ConfigStmt.Assign )
+            nodeStack = nodeStack.subList(1, nodeStack.size());
         var offsetNode = nodeStack.get(0);
         if( offsetNode instanceof ConfigStmt.Assign assign ) {
             var names = getCurrentScope(nodeStack);
@@ -149,6 +153,12 @@ public class ConfigHoverProvider implements HoverProvider {
         }
 
         return null;
+    }
+
+    private static boolean isLiteral(Node node) {
+        return node instanceof Expr.StrLit || node instanceof Expr.InterpStr
+            || node instanceof Expr.IntLit || node instanceof Expr.FloatLit
+            || node instanceof Expr.BoolLit || node instanceof Expr.NullLit;
     }
 
     /**

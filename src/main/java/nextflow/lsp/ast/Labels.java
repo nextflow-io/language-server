@@ -128,13 +128,15 @@ public final class Labels {
     public static String label(Definition definition, Context context) {
         // TODO(java21): pattern switch
         if( definition instanceof Definition.Source source )
-            return context != null ? sourceLabel(source.node(), context) : null;
+            return context != null ? sourceLabel(source.node(), context) : localLabel(source);
         if( definition instanceof Definition.Method method )
-            return methodLabel(method.method());
+            return methodLabel(method.signature());
         if( definition instanceof Definition.Property property )
             return propertyLabel(property.property());
         if( definition instanceof Definition.Type type )
             return typeLabel(type.type());
+        if( definition instanceof Definition.Member member )
+            return typed(member.name(), member.type());
         if( definition instanceof Definition.NamedParam namedParam )
             return typed(namedParam.param().name(), namedParam.param().type());
         if( definition instanceof Definition.FeatureFlag flag )
@@ -189,12 +191,26 @@ public final class Labels {
             return "enum " + d.name().text();
         if( node instanceof Decl.EnumConstant d )
             return enumConstantLabel(d, context);
+        if( node instanceof Decl.WorkflowOutput d )
+            return d.type() != null ? d.name().text() + ": " + Formatter.format(d.type()) : d.name().text();
         if( node instanceof Param p )
             return paramLabel(p, context);
         if( node instanceof Expr.Ident ident )
             return typed(ident.name(), context.typeOf((Node) ident));
         if( node instanceof Expr.Closure closure )
             return typed("it", context.typeOf((Node) closure));
+        return null;
+    }
+
+    /**
+     * Get the label of a local variable or param of a config file, which
+     * has no types.
+     */
+    private static String localLabel(Definition.Source source) {
+        if( source.node() instanceof Expr.Closure )
+            return "it";
+        if( source.node() instanceof Param || source.node() instanceof Expr.Ident )
+            return source.name().text();
         return null;
     }
 
