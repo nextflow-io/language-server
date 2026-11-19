@@ -93,7 +93,7 @@ class GroovyFreeTest {
     }
 
     @Test
-    void testRuntimeHasNoGroovy() {
+    void groovyCannotBeLoadedInTheTestJvm() {
         assertThatThrownBy(() -> Class.forName("groovy.lang.GroovyObject"))
             .isInstanceOf(ClassNotFoundException.class);
     }

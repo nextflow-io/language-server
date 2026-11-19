@@ -63,6 +63,7 @@ All fixtures are in `src/test/java`, in `nextflow.lsp` (server level) or `nextfl
 | `DirectExecutorService` | Runs each task on the calling thread. The default read pool and IO executor of `TestEnvironment`. |
 | `ForwardingFileAccess` | Forwards to the system file access. Subclass it to inject faults or observe reads (`withFiles(new ForwardingFileAccess() { ... })`). |
 | `FixtureRegistry` | In-process plugin registry client over the registry fixtures. Records `fetches`, and returns `overrides` to simulate failures. Pass your own instance with `withRegistry(url -> registry)` to inspect it. |
+| `Builder.beforeAnalysis` | A test seam called with each script of an nf-lang analysis before it runs (`server.workspace().builder().beforeAnalysis = module -> ...`). Throw from it to test how a build contains analysis failures (`WorkspaceBuildAnalysisTest`). |
 | `FakeState` | Scripted `EngineState` that logs what the engine asks of it, for `EngineTest` only. |
 
 Choosing a level:

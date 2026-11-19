@@ -9,7 +9,7 @@ make                                  # or: make nf-lang, after changing nf-lang
 make NF_LANG_DIR=../nextflow          # another checkout
 ```
 
-`make compile` and `make test` pass the repository to Gradle (`-PnfLangRepo=<dir>`); plain `./gradlew` reads the default one.
+`make compile` and `make test` pass the repository to Gradle (`-PnfLangRepo=<dir>`); plain `./gradlew` reads the default one. This setup is temporary: once nf-lang with the changes for the language server is released, the build depends on it from Maven (see "Before merging" in [ADR 20261119](docs/adr/20261119-handwritten-nf-lang.md#implementation-notes)).
 
 The server has no Groovy dependency. Groovy is used only at build time, by `src/spec/groovy/nextflow/SpecWriter.groovy`, which the `buildSpec` task runs on the Nextflow runtime (the `nextflowRuntime` dependencies) to generate the core definitions (`definitions.json`) that the jar includes.
 
