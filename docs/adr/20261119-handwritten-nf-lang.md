@@ -38,6 +38,23 @@ Consume the new nf-lang (`26.11.0-edge` from a dedicated local Maven repository 
 - **Expected test changes.** Syntax error messages and ranges, warning ranges, formatter goldens where the nf-lang formatter changed (types printed as written, comment placement), and type display names.
 - **Risks.** Analysis of malformed trees runs on every keystroke, so nf-lang hardens its resolver and checker against error nodes with a fuzz test, and the build keeps containing internal errors per file. Stale cross-module state after invalidation would show up as wrong references; on-demand queries only run on fresh entries.
 
+## Implementation notes
+
+- **No incremental analysis.** nf-lang got a thread-safe parse entry (`Module.parse`) and a `ScriptAnalysis` that accepts parsed modules, instead of an incremental program. Each build runs one new analysis over the scripts of its batch and the parsed scripts they include, transitively; cross-build identity is by declaration (file, kind and name), never by symbol objects.
+- **Build.** The runtime classpath is nf-lang, lsp4j and Gson. Groovy, `groovy-json`, `groovy-yaml`, `groovy-templates`, SnakeYAML and the ANTLR runtime are gone; the `groovy` plugin compiles only `src/spec`. `GroovyFreeTest` keeps it that way.
+
+User-visible changes (there is no changelog; carry these into the release notes):
+
+- **`lib/` classes.** Their names resolve, but hover shows only `type Name`, and their members have no hover, completion or definition.
+- **Syntax errors.** Messages are nf-lang's (`message -- hint`), every syntax error of a file is reported (not only the first), and some forms are newly accepted or rejected. Warnings cover the full span of the offending node instead of its first token.
+- **Files with syntax errors** are still resolved: hover, completion, definition and the code lenses keep working while a file is being edited. Only syntax errors are reported for such a file; the checks of the language server (plugin includes, parameter schema, config spec) wait until it parses.
+- **Rename** refuses record fields and params of a params block, which are also named outside the script (record arguments, config, command line); previously only the declaration was renamed. Renaming an include alias renames every use of the alias in that script, and renaming a function renames all of its overloads.
+- **Config values are no longer type-checked as Groovy expressions.** Errors such as `'2' as Integer` (cannot be cast), `1.hour` (unrecognized property) or inconsistent list element types are not reported; type warnings against the config spec remain.
+- **Plugin include problems** (unknown plugin, unknown function) are warnings, so they are hidden in the `errors` reporting mode, and they no longer prevent the DAG preview.
+- **Parameter schemas** (`nextflow_schema.json`) must be strict JSON (no comments, trailing commas or trailing content), as at run time.
+- **Type names** in hover and completion follow nf-lang (`Iterable collect(...)` without type arguments on the owner, `values...` without `: ?`), and built-in descriptions come from nf-lang 26.11.
+- **Standalone bundle.** A JDK class of a module outside the bundled runtime (e.g. `java.lang.management`, `java.awt`) has the unknown type in the bundle, without an error; classes of `java.base`, `java.sql`, `java.xml` and `java.net.http` resolve as before.
+
 ## Links
 
 - Refines [ADR 20261023](20261023-language-service-core.md) (the engine is unchanged; the build and views move to the new AST)

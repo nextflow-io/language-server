@@ -11,6 +11,8 @@ make NF_LANG_DIR=../nextflow          # another checkout
 
 `make compile` and `make test` pass the repository to Gradle (`-PnfLangRepo=<dir>`); plain `./gradlew` reads the default one.
 
+The server has no Groovy dependency. Groovy is used only at build time, by `src/spec/groovy/nextflow/SpecWriter.groovy`, which the `buildSpec` task runs on the Nextflow runtime (the `nextflowRuntime` dependencies) to generate the core definitions (`definitions.json`) that the jar includes.
+
 The jar is compiled for Java 17, since it is also released for platforms without a standalone bundle. To run it:
 
 ```sh

@@ -144,6 +144,10 @@ A fix for a GitHub issue gets a test that fails without the fix. Name it after t
 void crossFileRequestAfterOpenGetsFullResults() { ... }
 ```
 
+## No Groovy
+
+`GroovyFreeTest` checks that the runtime classpath of the main source set, which is the content of the shadow jar (the build passes it as the system property `runtime.classpath`), has no Groovy jar and no class that references `groovy/` or `org/codehaus/groovy/`, and that the test JVM cannot load Groovy. A dependency that brings Groovy back fails it. `src/spec` is not checked, since it runs only at build time.
+
 ## Benchmark
 
 ```sh

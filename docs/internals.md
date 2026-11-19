@@ -38,7 +38,9 @@ nextflow.lsp/
 └── util/                      # JsonUtils, LanguageServerUtils (offsets ↔ LSP positions), Logger, Positions
 ```
 
-Outside `src/main`: `src/spec` holds `SpecWriter`, which the `buildSpec` task runs to generate the core `definitions.json`. `gradle/bundle.gradle` builds the standalone bundle per platform, with the launcher `src/bundle/nextflow-lsp`, which trains the AOT cache by running `AotTraining` on a copy of nf-core/methylseq that the build clones.
+The runtime classpath (the shadow jar) is the server, nf-lang (with pf4j, slf4j-api and java-semver), lsp4j and Gson. It has no Groovy (`GroovyFreeTest`): nf-lang parses and analyses without it, and JSON is read with Gson.
+
+Outside `src/main`: `src/spec` holds `SpecWriter`, which the `buildSpec` task runs to generate the core `definitions.json`. It is the only Groovy code, compiled with the `groovyCompiler` configuration and run on the Nextflow runtime (`nextflowRuntime`) at build time. `gradle/bundle.gradle` builds the standalone bundle per platform: a `jlink` runtime of the JDK modules that `jdeps` finds in the shadow jar (`java.base`, `java.net.http`, `java.sql`, `java.compiler`, and their dependencies), and the launcher `src/bundle/nextflow-lsp`, which trains the AOT cache by running `AotTraining` on a copy of nf-core/methylseq that the build clones. nf-lang resolves the JDK classes that scripts name (`java.time.LocalDate`) by reflection through the platform class loader, so in the bundle a class of a module outside the image (`java.lang.management`, `java.awt`) has the unknown type, without an error.
 
 ## Threads
 
@@ -153,4 +155,5 @@ Providers implement the interfaces in `services` and are created per request in 
 - **Diagnostics are sent only through `DiagnosticsLedger`**, because it deduplicates publishes and gives each URI exactly one owner.
 - **Engine state is keyed by canonical URIs** (`Uris.canonical`), because clients spell the same file in several ways.
 - **Views and `RequestContext` do not escape the request body**, because they are valid only while the engine state cannot change.
+- **No Groovy on the runtime classpath** (`GroovyFreeTest`), because the bundle's runtime and startup are sized without it; only `src/spec` uses Groovy, at build time.
 - **Every mailbox task contains its own errors**, because the executor swallows exceptions; a `VirtualMachineError` exits with status 1.

@@ -339,8 +339,8 @@ final jdeps = tasks.register('jdeps', JdepsModules) {
     classpath.from(tasks.named('shadowJar'))
     jdkHome = hostJdk
     release = javaVersion
-    // jdk.zipfs: loaded via ServiceLoader, used by Groovy to find the default imports in the jar
-    extraModules = ['jdk.zipfs']
+    // jdeps finds every module: nothing is loaded only via ServiceLoader
+    extraModules = []
     modulesFile = layout.buildDirectory.file('jdeps/modules.txt')
 }
 
@@ -362,9 +362,7 @@ final bundleTars = targets.keySet().collect { target ->
         modulesFile = jdeps.flatMap { it.modulesFile }
         hostJdkHome = hostJdk
         targetJdkHome = jdks[target].flatMap { it.jdkHome }
-        // java.desktop is only needed for java.beans (used by Groovy), which is pure Java,
-        // so its native libs (AWT, fonts, imaging, sound) and font config files are never loaded
-        excludeFiles = ['/java.desktop/lib/**']
+        excludeFiles = []
         outputDirectory = layout.buildDirectory.dir("jlink/$target")
     }
 
