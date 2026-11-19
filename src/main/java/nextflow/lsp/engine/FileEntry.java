@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import nextflow.config.spec.SpecNode;
 import nextflow.lang.analysis.ScriptAnalysis;
 import nextflow.lang.ast.Node;
 import nextflow.lang.ast.NodeMap;
@@ -31,6 +32,7 @@ import nextflow.lang.resolve.Resolution;
 import nextflow.lang.source.SourceFile;
 import nextflow.lang.types.Typing;
 import nextflow.lsp.ast.EntryDiagnostic;
+import nextflow.lsp.spec.ParameterSchema;
 import nextflow.lsp.spec.PluginRef;
 
 /**
@@ -108,6 +110,12 @@ final class FileEntry {
 
     Throwable internalError;
 
+    // the parameter schema that applies to the entry workflow of a script, or null
+    ParameterSchema schema;
+
+    // the config spec of a config file, with the scopes of its plugins, or null
+    SpecNode.Scope spec;
+
     // the plugins declared by a config file
     List<PluginRef> pluginRefs = List.of();
 
@@ -168,6 +176,8 @@ final class FileEntry {
         resolution = null;
         typing = null;
         parents = null;
+        schema = null;
+        spec = null;
     }
 
     /**

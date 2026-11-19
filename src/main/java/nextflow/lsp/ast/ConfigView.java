@@ -17,6 +17,7 @@ package nextflow.lsp.ast;
 
 import java.net.URI;
 
+import nextflow.config.spec.SpecNode;
 import nextflow.lang.ast.ConfigFile;
 import nextflow.lang.resolve.ConfigModule;
 
@@ -47,5 +48,13 @@ public interface ConfigView extends AstView {
      * @param uri
      */
     ConfigFile getConfigFile(URI uri);
+
+    /**
+     * Get the config spec of a config file, with the config scopes of
+     * the plugins that it declares, or null if the file is unknown.
+     *
+     * @param uri
+     */
+    SpecNode.Scope getSpec(URI uri);
 
 }

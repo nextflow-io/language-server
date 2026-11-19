@@ -15,18 +15,28 @@
  */
 package nextflow.lsp.services.script;
 
+import java.util.ArrayList;
 import java.util.List;
 
+import nextflow.lang.ast.Decl;
+import nextflow.lang.diag.Severity;
 import nextflow.lang.resolve.Module;
+import nextflow.lang.types.MethodDecl;
 import nextflow.lsp.ast.EntryDiagnostic;
 import nextflow.lsp.spec.PluginSpec;
 
 /**
- * Resolve plugin includes against plugin specs.
+ * Check plugin includes against plugin specs.
+ *
+ * The functions of a plugin are given to the nf-lang analysis
+ * separately (see {@link #functions}), so that typed scripts
+ * check their calls.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
 public class ResolvePluginIncludeVisitor {
+
+    public static final String PLUGIN_PREFIX = "plugin/";
 
     /**
      * Source of plugin specs for the plugin includes of a script.
@@ -60,11 +70,68 @@ public class ResolvePluginIncludeVisitor {
     }
 
     /**
+     * Get the plugin name of an include source, or null if it is not
+     * a plugin include.
+     *
+     * @param source
+     */
+    public static String pluginName(String source) {
+        if( source == null || !source.startsWith(PLUGIN_PREFIX) )
+            return null;
+        var name = source.substring(PLUGIN_PREFIX.length());
+        var slash = name.indexOf('/');
+        return slash != -1 ? name.substring(0, slash) : name;
+    }
+
+    /**
+     * Get the overloads of a function of a plugin, as a plugin include
+     * resolves to. Factories and operators are not resolved.
+     *
+     * @param spec
+     * @param name
+     */
+    public static List<MethodDecl> functions(PluginSpec spec, String name) {
+        return findMethods(spec.functions(), name);
+    }
+
+    /**
      * Check the plugin includes of the script and return the errors.
      */
     public List<EntryDiagnostic> visit() {
-        // TODO(nf-lang migration): restored in phase L2
-        return List.of();
+        var result = new ArrayList<EntryDiagnostic>();
+        for( var decl : module.root().decls() ) {
+            if( !(decl instanceof Decl.Include node) || node.source() == null )
+                continue;
+            var pluginName = pluginName(node.source().value());
+            if( pluginName == null )
+                continue;
+            var spec = plugins.get(pluginName);
+            if( spec == null ) {
+                if( plugins.isPending(pluginName) )
+                    continue;
+                result.add(EntryDiagnostic.of(Severity.ERROR, "Plugin '" + pluginName + "' does not exist or is not specified in the configuration file", node.span()));
+                continue;
+            }
+            for( var entry : node.names() ) {
+                var entryName = entry.name().text();
+                if( entry.name().isMissing() )
+                    continue;
+                if( !findMethods(spec.functions(), entryName).isEmpty() )
+                    continue;
+                if( !findMethods(spec.factories(), entryName).isEmpty() )
+                    continue;
+                if( !findMethods(spec.operators(), entryName).isEmpty() )
+                    continue;
+                result.add(EntryDiagnostic.of(Severity.ERROR, "Included name '" + entryName + "' is not defined in plugin '" + pluginName + "'", node.span()));
+            }
+        }
+        return result;
+    }
+
+    private static List<MethodDecl> findMethods(List<MethodDecl> methods, String name) {
+        return methods.stream()
+            .filter(mn -> mn.name().equals(name))
+            .toList();
     }
 
 }

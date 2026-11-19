@@ -24,6 +24,7 @@ import nextflow.lang.ast.Decl;
 import nextflow.lang.ast.ScriptFile;
 import nextflow.lang.resolve.Module;
 import nextflow.lang.types.Typing;
+import nextflow.lsp.spec.ParameterSchema;
 
 /**
  * Read-only view of the built scripts of a project.
@@ -68,6 +69,14 @@ public interface ScriptView extends AstView {
      * @param uri
      */
     ScriptAnalysis getAnalysis(URI uri);
+
+    /**
+     * Get the parameter schema that applies to the entry workflow of a
+     * script, or null if there is none.
+     *
+     * @param uri
+     */
+    ParameterSchema getParameterSchema(URI uri);
 
     /**
      * Get the includes of a script.

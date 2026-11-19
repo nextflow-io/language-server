@@ -15,107 +15,115 @@
  */
 package nextflow.lsp.spec;
 
-import java.lang.reflect.Modifier;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import nextflow.script.dsl.Description;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import nextflow.lang.types.MethodDecl;
+import nextflow.lang.types.ParamDecl;
+import nextflow.lang.types.Stdlib;
+import nextflow.lang.types.Type;
+import nextflow.lang.types.TypeDecl;
 import nextflow.script.types.Duration;
 import nextflow.script.types.MemoryUnit;
-import org.codehaus.groovy.ast.AnnotationNode;
-import org.codehaus.groovy.ast.ClassHelper;
-import org.codehaus.groovy.ast.ClassNode;
-import org.codehaus.groovy.ast.GenericsType;
-import org.codehaus.groovy.ast.MethodNode;
-import org.codehaus.groovy.ast.Parameter;
-import org.codehaus.groovy.ast.expr.ConstantExpression;
-import org.codehaus.groovy.ast.stmt.EmptyStatement;
+import nextflow.script.types.shim.Closure;
+
+import static nextflow.lsp.spec.ConfigSpecFactory.asString;
 
 /**
- * Load script definitions from plugin specs.
+ * Load script definitions from plugin specs, as nf-lang methods.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
 public class ScriptSpecFactory {
 
-    public static List<MethodNode> fromDefinitions(List<Map> definitions, String type) {
-        return definitions.stream()
-            .filter(node -> type.equals(node.get("type")))
-            .map((node) -> {
-                var spec = (Map) node.get("spec");
-                var name = (String) spec.get("name");
-                return fromMethod(spec);
-            })
-            .toList();
-    }
+    private static final Stdlib STDLIB = Stdlib.standard();
 
-    private static MethodNode fromMethod(Map spec) {
-        var name = (String) spec.get("name");
-        var description = (String) spec.get("description");
-        var returnType = fromType(spec.get("returnType"));
-        var parameters = fromParameters((List<Map>) spec.get("parameters"));
-        var method = new MethodNode(name, Modifier.PUBLIC, returnType, parameters, ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
-        method.setHasNoRealSourcePosition(true);
-        method.setDeclaringClass(ClassHelper.dynamicType());
-        method.setSynthetic(true);
-        if( description != null ) {
-            var an = new AnnotationNode(ClassHelper.makeCached(Description.class));
-            an.addMember("value", new ConstantExpression(description));
-            method.addAnnotation(an);
+    // the owner of every plugin definition, which labels do not show
+    private static final TypeDecl OWNER = TypeDecl.ofScript("plugin");
+
+    /**
+     * Get the definitions of the given type (`Factory`, `Function`,
+     * `Operator`) of a plugin spec.
+     *
+     * @param definitions
+     * @param type
+     */
+    public static List<MethodDecl> fromDefinitions(JsonArray definitions, String type) {
+        var result = new ArrayList<MethodDecl>();
+        for( var el : definitions ) {
+            var node = el.getAsJsonObject();
+            if( type.equals(asString(node.get("type"))) )
+                result.add(fromMethod(node.getAsJsonObject("spec"), "Operator".equals(type)));
         }
-        return method;
+        return result;
     }
 
-    private static Parameter[] fromParameters(List<Map> parameters) {
-        return parameters.stream()
-            .map((param) -> {
-                var name = (String) param.get("name");
-                var type = fromType(param.get("type"));
-                return new Parameter(type, name);
-            })
-            .toArray(Parameter[]::new);
+    private static MethodDecl fromMethod(JsonObject spec, boolean operator) {
+        var name = asString(spec.get("name"));
+        var description = asString(spec.get("description"));
+        var returnType = fromType(spec.get("returnType"));
+        var parameters = fromParameters(spec.getAsJsonArray("parameters"));
+        return new MethodDecl(OWNER, name, List.of(), parameters, returnType, description, operator, false, false);
     }
 
-    private static final Map<String,ClassNode> STANDARD_TYPES = Map.ofEntries(
-        Map.entry("Boolean", ClassHelper.Boolean_TYPE),
-        Map.entry("boolean", ClassHelper.Boolean_TYPE),
-        Map.entry("Closure", ClassHelper.CLOSURE_TYPE),
-        Map.entry("Duration", ClassHelper.makeCached(Duration.class)),
-        Map.entry("Float", ClassHelper.Float_TYPE),
-        Map.entry("float", ClassHelper.Float_TYPE),
-        Map.entry("Integer", ClassHelper.Integer_TYPE),
-        Map.entry("int", ClassHelper.Integer_TYPE),
-        Map.entry("List", ClassHelper.LIST_TYPE),
-        Map.entry("Map", ClassHelper.MAP_TYPE),
-        Map.entry("MemoryUnit", ClassHelper.makeCached(MemoryUnit.class)),
-        Map.entry("Path", ClassHelper.makeCached(Path.class)),
-        Map.entry("Set", ClassHelper.SET_TYPE),
-        Map.entry("String", ClassHelper.STRING_TYPE)
+    private static List<ParamDecl> fromParameters(JsonArray parameters) {
+        var result = new ArrayList<ParamDecl>();
+        for( var el : parameters ) {
+            var param = el.getAsJsonObject();
+            result.add(new ParamDecl(asString(param.get("name")), fromType(param.get("type"))));
+        }
+        return result;
+    }
+
+    private static final Map<String,Class<?>> STANDARD_TYPES = Map.ofEntries(
+        Map.entry("Boolean", Boolean.class),
+        Map.entry("boolean", Boolean.class),
+        Map.entry("Closure", Closure.class),
+        Map.entry("Duration", Duration.class),
+        Map.entry("Float", Float.class),
+        Map.entry("float", Float.class),
+        Map.entry("Integer", Integer.class),
+        Map.entry("int", Integer.class),
+        Map.entry("List", List.class),
+        Map.entry("Map", Map.class),
+        Map.entry("MemoryUnit", MemoryUnit.class),
+        Map.entry("Path", Path.class),
+        Map.entry("Set", java.util.Set.class),
+        Map.entry("String", String.class)
     );
 
-    private static ClassNode fromType(Object type) {
-        if( type instanceof String s ) {
-            return rawType(s);
+    /**
+     * Get the type of a type name or a parameterized type
+     * (`{ name, typeArguments }`). Any other type is unknown, so that
+     * it is not checked.
+     */
+    private static Type fromType(JsonElement type) {
+        if( type != null && type.isJsonObject() ) {
+            var object = type.getAsJsonObject();
+            var raw = rawType(asString(object.get("name")));
+            var args = new ArrayList<Type>();
+            for( var arg : object.getAsJsonArray("typeArguments") )
+                args.add(fromType(arg));
+            if( raw instanceof Type.ClassType ct )
+                return STDLIB.typeOf(ct.decl(), args);
+            if( raw instanceof Type.FunctionType && args.size() == 1 )
+                return Type.FunctionType.closure(args.get(0));
+            return raw;
         }
-        if( type instanceof Map m ) {
-            var name = (String) m.get("name");
-            var rawType = rawType(name);
-            var argumentNames = (List) m.get("typeArguments");
-            var genericsTypes = (GenericsType[]) argumentNames.stream()
-                .map(el -> new GenericsType(fromType(el)))
-                .toArray(GenericsType[]::new);
-            var result = rawType.getPlainNodeReference();
-            result.setGenericsTypes(genericsTypes);
-            return result;
-        }
-        throw new IllegalStateException();
+        var name = asString(type);
+        if( name != null )
+            return rawType(name);
+        throw new IllegalStateException("invalid type in plugin spec: " + type);
     }
 
-    private static ClassNode rawType(String name) {
+    private static Type rawType(String name) {
         var type = STANDARD_TYPES.get(name);
-        // a raw type, not the generic declaration (e.g. List, not List<E>)
-        return type != null ? type.getPlainNodeReference() : ClassHelper.dynamicType();
+        return type != null ? STDLIB.typeOf(type) : Type.UNKNOWN;
     }
 
 }

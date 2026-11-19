@@ -24,7 +24,6 @@ import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DiagnosticSeverity;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -200,14 +199,12 @@ class ScriptDiagnosticsTest {
         paramsHelp(42)             | paramsHelp
         validateParameters(42)     | validateParameters
         """)
-    @Disabled("nf-lang migration: phase L2")
     void reportCallMatchingNoSignatureOfPluginFunctionInTypedScript(String call, String function) {
         var errors = pluginErrors("nf-schema@2.7.3", typedScriptCalling(call));
         assertThat(errors).singleElement(as(STRING))
             .contains("Function `" + function + "` (with multiple signatures)");
     }
 
-    @Disabled("nf-lang migration: phase L2")
     @Test
     void reportPluginFunctionReturnValueOfWrongTypeInTypedScript() {
         var errors = pluginErrors("nf-schema@2.7.3",

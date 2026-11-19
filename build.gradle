@@ -113,8 +113,7 @@ dependencies {
 sourceSets {
   test {
     java {
-      // nf-lang migration: tests of the removed Groovy-based API, rewritten in phase L2 (ConfigSpecTest) and L3 (ASTNodeStringUtilsTest)
-      exclude 'nextflow/lsp/services/config/ConfigSpecTest.java'
+      // nf-lang migration: test of the removed Groovy-based API, rewritten in phase L3
       exclude 'nextflow/lsp/ast/ASTNodeStringUtilsTest.java'
     }
   }

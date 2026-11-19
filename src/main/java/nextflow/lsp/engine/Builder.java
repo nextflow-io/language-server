@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,6 +40,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
+import nextflow.config.spec.SpecNode;
 import nextflow.lang.analysis.ScriptAnalysis;
 import nextflow.lang.ast.ConfigStmt;
 import nextflow.lang.ast.Decl;
@@ -52,12 +54,14 @@ import nextflow.lang.resolve.Module;
 import nextflow.lang.resolve.PluginFunctions;
 import nextflow.lang.resolve.Resolution;
 import nextflow.lang.resolve.SourceLoader;
+import nextflow.lang.types.MethodDecl;
 import nextflow.lang.types.Stdlib;
 import nextflow.lang.types.Typing;
 import nextflow.lsp.ast.EntryDiagnostic;
 import nextflow.lsp.services.config.ConfigSpecVisitor;
 import nextflow.lsp.services.script.ParameterSchemaVisitor;
 import nextflow.lsp.services.script.ResolvePluginIncludeVisitor;
+import nextflow.lsp.spec.ParameterSchema;
 import nextflow.lsp.spec.PluginRef;
 import nextflow.lsp.spec.PluginSpec;
 import nextflow.module.spi.RemoteModuleResolver;
@@ -173,6 +177,10 @@ final class Builder {
         final Set<PluginRef> pluginLookups = new LinkedHashSet<>();
         final List<PluginRef> pluginRefs = new ArrayList<>();
         boolean hasPluginInclude;
+        // the parameter schema next to a script to which it applies, or null
+        ParameterSchema schema;
+        // the config spec of a config file, with the scopes of its plugins
+        SpecNode.Scope spec;
         List<EntryDiagnostic> diagnostics = List.of();
         ScriptAnalysis analysis;
         Resolution resolution;
@@ -198,6 +206,9 @@ final class Builder {
         private final Project project;
 
         private final Map<URI, Parsed> batch = new LinkedHashMap<>();
+
+        // the parsed scripts of the batch, by identity, once analysed
+        private Map<Module, Parsed> batchModules;
 
         // text read while checking for unchanged files
         private final Map<URI, String> texts = new LinkedHashMap<>();
@@ -381,6 +392,8 @@ final class Builder {
                     read(parsed, text);
                     if( parsed.text != null )
                         parse(parsed);
+                    if( parsed.module != null )
+                        readSchema(parsed);
                     return null;
                 };
                 tasks.add(parsed);
@@ -447,6 +460,29 @@ final class Builder {
                 }
             }
             parsed.text = text;
+        }
+
+        /**
+         * Read the parameter schema next to a script, if the script has
+         * an entry workflow without a params block. Runs on the read
+         * pool, so it must not touch any shared state. A schema that
+         * cannot be read is ignored, as if it did not exist.
+         */
+        private void readSchema(Parsed parsed) {
+            if( !parsed.module.isWellFormed() || ParameterSchemaVisitor.entryWorkflow(parsed.module) == null )
+                return;
+            var files = workspace.engine().environment().files();
+            var path = parsed.entry.path.getParent().resolve(ParameterSchema.FILE_NAME);
+            if( !files.exists(path) )
+                return;
+            String text;
+            try {
+                text = files.readText(path);
+            }
+            catch( IOException e ) {
+                return;
+            }
+            parsed.schema = ParameterSchema.parse(text);
         }
 
         /**
@@ -699,6 +735,7 @@ final class Builder {
             diagnostics.addAll(specs.visit());
             parsed.diagnostics = diagnostics;
             parsed.pluginRefs.addAll(specs.getPluginRefs());
+            parsed.spec = specs.getSpec();
         }
 
         /**
@@ -801,10 +838,58 @@ final class Builder {
                 }
             }
             modules.values().forEach(beforeAnalysis);
-            var result = new ScriptAnalysis(STDLIB, NO_SOURCES, project.root, lib, PluginFunctions.NONE);
+            var result = new ScriptAnalysis(STDLIB, NO_SOURCES, project.root, lib, pluginFunctions());
             result.add(modules.values());
+            for( var e : modules.entrySet() ) {
+                var schema = schemaOf(e.getKey());
+                if( schema != null && schema.paramsType() != null )
+                    result.declareParams(e.getValue(), schema.paramsType());
+            }
             result.analyze();
             return new Analysis(result, modules);
+        }
+
+        /**
+         * Get the parameter schema that applies to a script of the batch,
+         * or else to a built script, or null.
+         */
+        private ParameterSchema schemaOf(URI uri) {
+            if( batch.containsKey(uri) ) {
+                var parsed = batch.get(uri);
+                return parsed != null ? parsed.schema : null;
+            }
+            var entry = project.entry(uri);
+            return entry != null ? entry.schema : null;
+        }
+
+        /**
+         * The functions of the plugins that a script includes, from the
+         * plugins of its governing config file. The specs that the
+         * scripts of the batch look up are recorded, so that they are
+         * rebuilt when a spec is fetched; the included scripts from
+         * outside of the batch looked them up in their last build.
+         */
+        private PluginFunctions pluginFunctions() {
+            if( batchModules == null ) {
+                batchModules = new IdentityHashMap<>();
+                for( var parsed : batch.values() ) {
+                    if( parsed != null && parsed.module != null )
+                        batchModules.put(parsed.module, parsed);
+                }
+            }
+            return (includer, pluginId, name) -> {
+                var parsed = batchModules.get(includer);
+                var path = parsed != null ? parsed.entry.path : includer.path();
+                var ref = governingPluginRef(path, pluginId);
+                if( ref == null )
+                    return List.<MethodDecl>of();
+                var lookup = workspace.plugins().lookup(ref);
+                if( parsed != null )
+                    parsed.pluginLookups.add(ref);
+                return lookup.spec()
+                    .map(spec -> ResolvePluginIncludeVisitor.functions(spec, name))
+                    .orElse(List.of());
+            };
         }
 
         /**
@@ -908,19 +993,21 @@ final class Builder {
         }
 
         /**
-         * Run the checks of the language server on a script: plugin
-         * includes and the parameter schema.
+         * Run the checks of the language server on a well-formed script:
+         * plugin includes and the parameter schema.
          */
         private void checkScript(Parsed parsed) {
+            if( !parsed.module.isWellFormed() )
+                return;
             var diagnostics = new ArrayList<>(parsed.diagnostics);
             if( parsed.hasPluginInclude )
                 diagnostics.addAll(checkPluginIncludes(parsed));
-            diagnostics.addAll(new ParameterSchemaVisitor(parsed.module, parsed.resolution).visit());
+            diagnostics.addAll(new ParameterSchemaVisitor(parsed.module, parsed.resolution, parsed.schema).visit());
+            diagnostics.sort(Comparator.comparingInt(d -> d.span().start()));
             parsed.diagnostics = diagnostics;
         }
 
         private List<EntryDiagnostic> checkPluginIncludes(Parsed parsed) {
-            var refs = governingPluginRefs(parsed.entry.path);
             return new ResolvePluginIncludeVisitor(parsed.module, new ResolvePluginIncludeVisitor.PluginResolver() {
                 @Override
                 public PluginSpec get(String name) {
@@ -935,7 +1022,7 @@ final class Builder {
                 }
 
                 private PluginSpecs.Lookup lookup(String name) {
-                    var ref = refs.stream().filter(r -> r.name().equals(name)).findFirst().orElse(null);
+                    var ref = governingPluginRef(parsed.entry.path, name);
                     if( ref == null )
                         return null;
                     var lookup = workspace.plugins().lookup(ref);
@@ -943,6 +1030,18 @@ final class Builder {
                     return lookup;
                 }
             }).visit();
+        }
+
+        /**
+         * Get the release of a plugin that the governing config file of
+         * a script declares, or null.
+         */
+        private PluginRef governingPluginRef(Path script, String name) {
+            for( var ref : governingPluginRefs(script) ) {
+                if( ref.name().equals(name) )
+                    return ref;
+            }
+            return null;
         }
 
         /**
@@ -990,6 +1089,8 @@ final class Builder {
             entry.config = parsed.config;
             entry.builtText = parsed.hasAst() ? parsed.text : null;
             entry.diagnostics = List.copyOf(parsed.diagnostics);
+            entry.schema = parsed.schema;
+            entry.spec = parsed.spec;
             if( parsed.internalError == null ) {
                 entry.analysis = parsed.analysis;
                 entry.resolution = parsed.resolution;

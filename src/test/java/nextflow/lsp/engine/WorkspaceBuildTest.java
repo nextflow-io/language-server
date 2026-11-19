@@ -30,7 +30,6 @@ import nextflow.lsp.TestWorkspace;
 import nextflow.lsp.ast.EntryDiagnostic;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.FileChangeType;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -62,7 +61,6 @@ class WorkspaceBuildTest {
         return fresh.client().getNonEmptyDiagnostics();
     }
 
-    @Disabled("nf-lang migration: phase L2")
     @Test
     void publishDiagnosticsForEveryFileInTheWorkspace() {
         var server = start();
@@ -190,7 +188,6 @@ class WorkspaceBuildTest {
             .isEqualTo(freshDiagnostics(Map.of("mod.nf", finalMod)));
     }
 
-    @Disabled("nf-lang migration: phase L2")
     @Test
     void reportPluginErrorInFileWithLocalInclude() {
         var server = start();
@@ -257,7 +254,6 @@ class WorkspaceBuildTest {
         assertThat(server.messages("main.nf")).isEmpty();
     }
 
-    @Disabled("nf-lang migration: phase L2")
     @Test
     void rebuildScriptWhenParameterSchemaChanges() {
         var schema = """

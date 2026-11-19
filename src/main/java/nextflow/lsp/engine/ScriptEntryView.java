@@ -27,6 +27,7 @@ import nextflow.lang.resolve.Module;
 import nextflow.lang.types.Typing;
 import nextflow.lsp.ast.Located;
 import nextflow.lsp.ast.ScriptView;
+import nextflow.lsp.spec.ParameterSchema;
 
 /**
  * View of the built scripts of a project.
@@ -67,6 +68,12 @@ final class ScriptEntryView extends EntryView implements ScriptView {
     public ScriptAnalysis getAnalysis(URI uri) {
         var entry = entry(uri);
         return entry != null ? entry.analysis : null;
+    }
+
+    @Override
+    public ParameterSchema getParameterSchema(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.schema : null;
     }
 
     @Override

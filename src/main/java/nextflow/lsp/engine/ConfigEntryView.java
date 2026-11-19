@@ -17,6 +17,7 @@ package nextflow.lsp.engine;
 
 import java.net.URI;
 
+import nextflow.config.spec.SpecNode;
 import nextflow.lang.ast.ConfigFile;
 import nextflow.lang.diag.ErrorCode;
 import nextflow.lang.resolve.ConfigModule;
@@ -48,6 +49,12 @@ final class ConfigEntryView extends EntryView implements ConfigView {
     public ConfigFile getConfigFile(URI uri) {
         var config = getConfigModule(uri);
         return config != null ? config.root() : null;
+    }
+
+    @Override
+    public SpecNode.Scope getSpec(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.spec : null;
     }
 
 }

@@ -22,7 +22,6 @@ import java.util.Map;
 
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -34,7 +33,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
-@Disabled("nf-lang migration: phase L2")
 @ExtendWith(TestWorkspace.class)
 class WorkspacePluginTest {
 
