@@ -27,7 +27,8 @@ nextflow.lsp/
 │   ├── PluginSpecs            # per-registry cache of plugin specs; PluginRegistryClient, LocalPluginRegistryClient, HttpPluginRegistryClient
 │   ├── ProjectHandle          # ProjectView of a request; ScriptEntryView, ConfigEntryView
 │   └── FileKind, FileAccess, Uris, Settings   # file kinds, injectable I/O, canonical URIs, settings parsing
-├── ast/                       # read-only views for providers (ProjectView, AstView, ScriptView, ConfigView), Located, EntryDiagnostic
+├── ast/                       # read-only views for providers (ProjectView, AstView, ScriptView, ConfigView), Located, EntryDiagnostic;
+│                              # Definitions (what a node refers to), References, Labels (hover labels and doc comments)
 ├── services/                  # provider interfaces, LanguageServerConfiguration, ErrorReportingMode
 │   ├── script/                # Script*Provider, preview providers, and the script analysis visitors that Builder runs
 │   │   └── dag/               # DataflowVisitor → Graph → MermaidRenderer, for the DAG preview
@@ -132,7 +133,7 @@ Engine                                    # engine thread
 
 ## Feature providers
 
-Providers implement the interfaces in `services` and are created per request in `NextflowLanguageServer` with a view from the `RequestContext`: a script provider gets a `ScriptView` (`ProjectView.scripts()`), a config provider a `ConfigView` (`ProjectView.configView()`), and `ConfigPreviewProvider` both. The files that the request's need covers are fresh; other files are as last built, so a `Need.FILE` request can see stale dependents. A view hands out nodes with their file (`Located`), since node ids are unique only within a file, and nodes and symbols are compared by identity, never with `equals`, which is deep for records. On-demand queries (`ScriptView.getAnalysis`) are made only for fresh files. Providers that loop over the workspace take the `CancelChecker`. Results are mapped back to client URIs with `ClientUris`.
+Providers implement the interfaces in `services` and are created per request in `NextflowLanguageServer` with a view from the `RequestContext`: a script provider gets a `ScriptView` (`ProjectView.scripts()`), a config provider a `ConfigView` (`ProjectView.configView()`), and `ConfigPreviewProvider` both. The files that the request's need covers are fresh; other files are as last built, so a `Need.FILE` request can see stale dependents. A view hands out nodes with their file (`Located`), since node ids are unique only within a file, and nodes and symbols are compared by identity, never with `equals`, which is deep for records. On-demand queries (`ScriptView.getAnalysis`) are made only for fresh files. A reference from a stale file holds a superseded declaration of a rebuilt file, so `Definitions` maps a script declaration to the one with the same kind and name in the last build of its file, and `References` matches script declarations by file, kind and name (locals and built-in declarations by identity). Providers that loop over the workspace take the `CancelChecker`. Results are mapped back to client URIs with `ClientUris`.
 
 ## Invariants
 

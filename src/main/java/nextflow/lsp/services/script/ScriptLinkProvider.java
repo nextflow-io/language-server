@@ -15,10 +15,14 @@
  */
 package nextflow.lsp.services.script;
 
+import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 
+import nextflow.lang.resolve.IncludePaths;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.LinkProvider;
+import nextflow.lsp.util.LanguageServerUtils;
 import org.eclipse.lsp4j.DocumentLink;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 
@@ -37,8 +41,31 @@ public class ScriptLinkProvider implements LinkProvider {
 
     @Override
     public List<DocumentLink> documentLink(TextDocumentIdentifier textDocument) {
-        // TODO(nf-lang migration): restored in phase L3
-        return List.of();
+        var uri = URI.create(textDocument.getUri());
+        var source = ast.getSource(uri);
+        if( source == null )
+            return List.of();
+
+        var result = new ArrayList<DocumentLink>();
+        for( var node : ast.getIncludes(uri) ) {
+            if( node.source() == null )
+                continue;
+            var includeSource = node.source().value();
+            if( includeSource.startsWith("plugin/") )
+                continue;
+            URI includeUri;
+            try {
+                includeUri = IncludePaths.getIncludeUri(uri, includeSource, ast.getProjectDir());
+            }
+            catch( Exception e ) {
+                // an invalid module reference is reported by the include resolver
+                continue;
+            }
+            var range = LanguageServerUtils.toRange(source, node.source().span());
+            if( includeUri != null && range != null )
+                result.add(new DocumentLink(range, includeUri.toString()));
+        }
+        return result;
     }
 
 }

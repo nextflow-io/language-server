@@ -15,13 +15,22 @@
  */
 package nextflow.lsp.services.script;
 
+import java.net.URI;
 import java.util.List;
 
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Expr;
+import nextflow.lsp.ast.Definition;
+import nextflow.lsp.ast.Definitions;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.CodeActionProvider;
 import org.eclipse.lsp4j.CodeAction;
+import org.eclipse.lsp4j.CodeActionKind;
+import org.eclipse.lsp4j.Command;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
+
+import static nextflow.lsp.util.JsonUtils.asJson;
 
 /**
  * Get the code actions available at a position, which is currently
@@ -39,8 +48,36 @@ public class ScriptCodeActionProvider implements CodeActionProvider {
 
     @Override
     public List<CodeAction> codeAction(TextDocumentIdentifier textDocument, Range range) {
-        // TODO(nf-lang migration): restored in phase L3
-        return List.of();
+        var uri = URI.create(textDocument.getUri());
+        var offsetNode = ast.getNodeAtPosition(uri, range.getStart());
+
+        // the code lens on the definition covers the unqualified preview
+        if( !(offsetNode instanceof Expr.Call call) || call.receiver() != null )
+            return List.of();
+        if( !(Definitions.of(ast, uri, call) instanceof Definition.Source source) || !(source.node() instanceof Decl.Process pn) )
+            return List.of();
+
+        // the process may be defined in another file, so the preview is
+        // given the defining uri rather than the uri of the call site
+        var processName = pn.name().text();
+
+        // an invocation has more than one qualified name when the workflow
+        // that contains it is itself invoked from more than one place
+        var names = new CallPaths(ast).namesOf(call);
+        if( names.isEmpty() )
+            names = List.of(processName);
+        return names.stream()
+            .map(name -> previewAction(source.uri(), processName, name))
+            .toList();
+    }
+
+    private static CodeAction previewAction(URI defUri, String processName, String qualifiedName) {
+        var arguments = List.of(asJson(defUri.toString()), asJson(processName), asJson(qualifiedName));
+        var command = new Command("Preview config", "nextflow.previewConfig", arguments);
+        var action = new CodeAction("Preview config for " + qualifiedName);
+        action.setKind(CodeActionKind.Empty);
+        action.setCommand(command);
+        return action;
     }
 
 }

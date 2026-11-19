@@ -26,7 +26,6 @@ import org.eclipse.lsp4j.CallHierarchyOutgoingCallsParams;
 import org.eclipse.lsp4j.CallHierarchyPrepareParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -54,7 +53,6 @@ class ScriptCallHierarchyTest {
         return server.call(s -> s.prepareCallHierarchy(new CallHierarchyPrepareParams(new TextDocumentIdentifier(uri), position)));
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void prepareCallHierarchyItemForDefinitionAndCall() {
         var server = TestServer.start();
@@ -73,7 +71,6 @@ class ScriptCallHierarchyTest {
         assertThat(atCall.get(0).getRange().getStart()).isEqualTo(new Position(4, 4));
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void resolveIncomingCallsToWorkflow() {
         var server = TestServer.start();
@@ -89,7 +86,6 @@ class ScriptCallHierarchyTest {
         assertThat(incoming.get(0).getFromRanges()).anyMatch(r -> r.getStart().equals(new Position(4, 4)));
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void resolveOutgoingCallsFromEntryWorkflow() {
         var server = TestServer.start();

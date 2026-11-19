@@ -23,7 +23,6 @@ import nextflow.lsp.TestWorkspace;
 import org.eclipse.lsp4j.DocumentLink;
 import org.eclipse.lsp4j.DocumentLinkParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -42,7 +41,6 @@ class ConfigLinkTest {
         return server.call(s -> s.documentLink(new DocumentLinkParams(new TextDocumentIdentifier(uri))));
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void resolveRelativeIncludeAgainstParentDirectory() {
         var server = TestServer.start();
@@ -57,7 +55,6 @@ class ConfigLinkTest {
         assertThat(links.get(0).getTarget()).isEqualTo(getUri("conf/base.config"));
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void passThroughAbsoluteIncludeUriUnchanged() {
         var server = TestServer.start();

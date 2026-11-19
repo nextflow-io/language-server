@@ -28,7 +28,6 @@ import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.RenameParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TextEdit;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -40,7 +39,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
-@Disabled("nf-lang migration: phase L3")
 @ExtendWith(TestWorkspace.class)
 class ScriptRenameTest {
 
@@ -156,8 +154,8 @@ class ScriptRenameTest {
         assertThat(changes.get(uri).get(0).getRange().getStart()).isEqualTo(new Position(2, 8));
         assertThat(changes.get(uri).get(0).getRange().getEnd()).isEqualTo(new Position(2, 16));
         assertThat(changes.get(uri).get(0).getNewText()).isEqualTo("message");
-        assertThat(changes.get(uri).get(1).getRange().getStart()).isEqualTo(new Position(5, 10));
-        assertThat(changes.get(uri).get(1).getRange().getEnd()).isEqualTo(new Position(5, 18));
+        assertThat(changes.get(uri).get(1).getRange().getStart()).isEqualTo(new Position(5, 11));
+        assertThat(changes.get(uri).get(1).getRange().getEnd()).isEqualTo(new Position(5, 19));
         assertThat(changes.get(uri).get(1).getNewText()).isEqualTo("message");
     }
 

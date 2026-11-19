@@ -21,7 +21,6 @@ import nextflow.lsp.TestWorkspace;
 import org.eclipse.lsp4j.HoverParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -43,7 +42,6 @@ class ScriptHoverTest {
             : null;
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void showSignatureAndDocumentationWhenHoveringOverFunctionCall() {
         var server = TestServer.start();
@@ -66,7 +64,6 @@ class ScriptHoverTest {
         assertThat(value).isEqualTo("```nextflow\ndef greet(name)\n```\n\n---\n\nGreet someone.");
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void showInferredReturnTypeWhenHoveringOverUntypedFunctionCall() {
         var server = TestServer.start();
@@ -88,7 +85,6 @@ class ScriptHoverTest {
         assertThat(value).isEqualTo("```nextflow\ndef make() -> Channel<Integer>\n```");
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void showSignatureWhenHoveringOverPluginFunctionCall() {
         var server = TestServer.start();
@@ -111,7 +107,6 @@ class ScriptHoverTest {
         assertThat(value).isEqualTo("```nextflow\nsamplesheetToList(arg0, arg1) -> List\n```");
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void showLabelWhenHoveringOverWorkflowInvocation() {
         var server = TestServer.start();
@@ -130,7 +125,6 @@ class ScriptHoverTest {
         assertThat(value).startsWith("```nextflow\nworkflow HELLO {");
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void showLabelWhenHoveringOverProcess() {
         var server = TestServer.start();
@@ -214,7 +208,6 @@ class ScriptHoverTest {
             ```""");
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void omitBlockTagsFromDocumentation() {
         var server = TestServer.start();
@@ -239,7 +232,6 @@ class ScriptHoverTest {
         assertThat(value).isEqualTo("```nextflow\ndef greet(name)\n```\n\n---\n\nGreet someone.");
     }
 
-    @Disabled("nf-lang migration: phase L3")
     @Test
     void showNamedParamsOfFunctionWithGenericOptionsType() {
         var server = TestServer.start();

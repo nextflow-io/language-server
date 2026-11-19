@@ -15,10 +15,14 @@
  */
 package nextflow.lsp.services.script;
 
+import java.net.URI;
 import java.util.List;
 
+import nextflow.lsp.ast.Definition;
+import nextflow.lsp.ast.Definitions;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.DefinitionProvider;
+import nextflow.lsp.util.LanguageServerUtils;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.LocationLink;
 import org.eclipse.lsp4j.Position;
@@ -40,8 +44,20 @@ public class ScriptDefinitionProvider implements DefinitionProvider {
 
     @Override
     public Either<List<? extends Location>, List<? extends LocationLink>> definition(TextDocumentIdentifier textDocument, Position position) {
-        // TODO(nf-lang migration): restored in phase L3
-        return Either.forLeft(List.of());
+        var uri = URI.create(textDocument.getUri());
+        var offsetNode = ast.getNodeAtPosition(uri, position);
+        if( offsetNode == null )
+            return Either.forLeft(List.of());
+
+        // built-in definitions have no location
+        if( !(Definitions.of(ast, uri, offsetNode) instanceof Definition.Source source) )
+            return Either.forLeft(List.of());
+
+        var defSource = ast.getSource(source.uri());
+        if( defSource == null )
+            return Either.forLeft(List.of());
+        var location = LanguageServerUtils.toLocation(source.uri(), defSource, source.node().span());
+        return Either.forLeft(location != null ? List.of(location) : List.of());
     }
 
 }

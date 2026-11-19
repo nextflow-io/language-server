@@ -21,7 +21,6 @@ import nextflow.lsp.TestWorkspace;
 import org.eclipse.lsp4j.HoverParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -33,7 +32,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
-@Disabled("nf-lang migration: phase L3")
 @ExtendWith(TestWorkspace.class)
 class ConfigHoverTest {
 
@@ -72,6 +70,39 @@ class ConfigHoverTest {
         var value = getHoverHint(server, uri, new Position(1, 4));
 
         assertThat(value).startsWith("`process.arch (Map | String)`");
+    }
+
+    @Test
+    void getHoverHintForPropertyOfSettingValue() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process {
+                cpus = { 2 * task.attempt }
+            }
+            """);
+        var value = getHoverHint(server, uri, new Position(1, 24));
+
+        assertThat(value).startsWith("```nextflow\nattempt: Integer\n```");
+    }
+
+    @Test
+    void getHoverHintForScopeOfSelector() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process {
+                withName: 'FOO' {
+                    cpus = 2
+                }
+            }
+            """);
+        var selector = getHoverHint(server, uri, new Position(1, 4));
+        var scope = getHoverHint(server, uri, new Position(0, 0));
+
+        assertThat(selector).isNotBlank().isEqualTo(scope);
     }
 
     @Test

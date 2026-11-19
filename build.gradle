@@ -111,12 +111,6 @@ dependencies {
 }
 
 sourceSets {
-  test {
-    java {
-      // nf-lang migration: test of the removed Groovy-based API, rewritten in phase L3
-      exclude 'nextflow/lsp/ast/ASTNodeStringUtilsTest.java'
-    }
-  }
   spec {
     groovy.srcDir 'src/spec/groovy'
     compileClasspath += configurations.nextflowRuntime
