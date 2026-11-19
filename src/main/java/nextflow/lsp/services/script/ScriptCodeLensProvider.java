@@ -19,11 +19,15 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import nextflow.lang.ast.Decl;
 import nextflow.lang.source.SourceFile;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.CodeLensProvider;
+import nextflow.lsp.services.script.dag.DataflowVisitor;
+import nextflow.lsp.services.script.dag.MermaidRenderer;
+import nextflow.lsp.util.Logger;
 import nextflow.lsp.util.LanguageServerUtils;
 import org.eclipse.lsp4j.CodeLens;
 import org.eclipse.lsp4j.Command;
@@ -36,6 +40,8 @@ import static nextflow.lsp.util.JsonUtils.asJson;
  * @author Ben Sherman <bentshermann@gmail.com>
  */
 public class ScriptCodeLensProvider implements CodeLensProvider {
+
+    private static Logger log = Logger.getInstance();
 
     private ScriptView ast;
 
@@ -79,9 +85,35 @@ public class ScriptCodeLensProvider implements CodeLensProvider {
         result.add(new CodeLens(range, new Command(title, command, arguments), null));
     }
 
+    /**
+     * Generate the DAG for a given workflow as a Mermaid diagram.
+     *
+     * @param documentUri
+     * @param name the workflow name, or null for the entry workflow
+     * @param direction
+     * @param verbose
+     */
     public Map<String,String> previewDag(String documentUri, String name, String direction, boolean verbose) {
-        // TODO(nf-lang migration): restored in phase L5
-        return Map.of();
+        var uri = URI.create(documentUri);
+        if( !ast.hasAST(uri) || ast.hasErrors(uri) )
+            return Map.of("error", "DAG preview cannot be shown because the script has errors.");
+
+        for( var decl : ast.getDeclarations(uri, Decl.class) ) {
+            String workflowName;
+            if( decl instanceof Decl.Workflow wn )
+                workflowName = wn.name().text();
+            else if( decl instanceof Decl.UnnamedWorkflow )
+                workflowName = null;
+            else
+                continue;
+            if( !Objects.equals(workflowName, name) )
+                continue;
+            var graph = new DataflowVisitor(uri, ast.getResolution(uri), verbose).visitWorkflow(decl);
+            var result = new MermaidRenderer(direction, verbose).render(workflowName, graph);
+            log.debug(result);
+            return Map.of("result", result);
+        }
+        return null;
     }
 
 }

@@ -25,7 +25,6 @@ import nextflow.lang.format.FormattingOptions;
 import nextflow.lsp.Golden;
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -40,7 +39,6 @@ import static org.junit.jupiter.api.DynamicTest.dynamicTest;
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
-@Disabled("nf-lang migration: phase L5")
 @ExtendWith(TestWorkspace.class)
 class ScriptFormattingTest {
 
@@ -163,6 +161,32 @@ class ScriptFormattingTest {
         }
 
         assertThat(texts).isEqualTo(Collections.nCopies(3, expected));
+    }
+
+    @Test
+    void refuseToFormatScriptWithSyntaxErrors() {
+        var server = TestServer.start();
+        server.open("main.nf", "workflow {\n    x=1\n");
+
+        assertThat(formatting(server, getUri("main.nf"), new FormattingOptions(4, true))).isEmpty();
+    }
+
+    @Test
+    void formatScriptWithAnalysisErrors() {
+        var server = TestServer.start();
+
+        checkFormat(server,
+            """
+            workflow {
+                x=undefined_name
+            }
+            """,
+            """
+            workflow {
+                x = undefined_name
+            }
+            """
+        );
     }
 
 }

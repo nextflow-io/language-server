@@ -18,9 +18,11 @@ package nextflow.lsp.services.config;
 import java.net.URI;
 import java.util.List;
 
+import nextflow.lang.format.Formatter;
 import nextflow.lang.format.FormattingOptions;
 import nextflow.lsp.ast.ConfigView;
 import nextflow.lsp.services.FormattingProvider;
+import nextflow.lsp.util.Logger;
 import org.eclipse.lsp4j.TextEdit;
 
 /**
@@ -30,6 +32,8 @@ import org.eclipse.lsp4j.TextEdit;
  */
 public class ConfigFormattingProvider implements FormattingProvider {
 
+    private static Logger log = Logger.getInstance();
+
     private ConfigView ast;
 
     public ConfigFormattingProvider(ConfigView ast) {
@@ -38,8 +42,18 @@ public class ConfigFormattingProvider implements FormattingProvider {
 
     @Override
     public List<? extends TextEdit> formatting(URI uri, FormattingOptions options) {
-        // TODO(nf-lang migration): restored in phase L5
-        return List.of();
+        if( ast == null ) {
+            log.error("ast cache is empty while providing formatting");
+            return List.of();
+        }
+
+        if( !ast.hasAST(uri) || ast.hasSyntaxErrors(uri) ) {
+            log.showError("Config file could not be formatted because it has syntax errors: " + uri);
+            return List.of();
+        }
+
+        var result = Formatter.format(ast.getConfigFile(uri), ast.getResolution(uri), options);
+        return FormattingProvider.textEdits(uri, ast.getSource(uri), result, "config file");
     }
 
 }
