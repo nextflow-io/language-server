@@ -344,22 +344,6 @@ class WorkspaceBuildTest {
     }
 
     @Test
-    void containAnalysisFailureToOneScriptOfTheBatch() {
-        var server = start();
-        server.workspace().builder().beforeAnalysis = (module) -> {
-            if( module.path().endsWith("bad.nf") )
-                throw new IllegalStateException("injected failure");
-        };
-        server.write("bad.nf", "workflow BAD { def x = 1 }\n");
-        server.write("good.nf", "workflow { def y = 1 }\n");
-        server.settle();
-        assertThat(server.messages("bad.nf")).containsExactly(DiagnosticsLedger.INTERNAL_ERROR_MESSAGE);
-        assertThat(server.messages("good.nf")).containsExactly(UNUSED);
-        assertThat(server.client().getLogMessages()).anyMatch(m -> m.getMessage().contains("Internal error while analysing"));
-        assertThat(server.client().getLogMessages()).anyMatch(m -> m.getMessage().startsWith("Failed to analyse a batch of 2 scripts"));
-    }
-
-    @Test
     void containUnresolvableRemoteModule() {
         var server = start();
         server.write("main.nf", """

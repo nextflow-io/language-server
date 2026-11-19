@@ -722,8 +722,12 @@ final class Builder {
         /**
          * Analyse the scripts of the batch with one nf-lang analysis.
          * The analysis fails as a whole if it fails for one script, in
-         * which case each script is analysed again on its own, so that
-         * only the scripts whose analysis fails get an internal error.
+         * which case the scripts are analysed again on their own,
+         * dependents first, so that only the scripts whose analysis
+         * fails get an internal error. A script in the closure of a
+         * successful analysis takes its results from it, so that the
+         * scripts included by a successful dependent are not analysed
+         * again.
          *
          * @param scripts the analysable scripts of the batch, in post-order
          */
@@ -731,7 +735,7 @@ final class Builder {
             if( scripts.isEmpty() )
                 return;
             var lib = libIndex();
-            ScriptAnalysis analysis;
+            Analysis analysis;
             try {
                 analysis = analyse(scripts, lib);
             }
@@ -745,20 +749,40 @@ final class Builder {
                     return;
                 }
                 workspace.engine().log(MessageType.Warning, "Failed to analyse a batch of " + scripts.size() + " scripts, analysing each script on its own -- " + e);
-                for( var parsed : scripts )
-                    contained(parsed, "analysing", () -> collect(analyse(List.of(parsed), lib), parsed));
+                var collected = new LinkedHashSet<Parsed>();
+                for( int i = scripts.size() - 1; i >= 0; i-- ) {
+                    var parsed = scripts.get(i);
+                    if( collected.contains(parsed) )
+                        continue;
+                    contained(parsed, "analysing", () -> {
+                        var single = analyse(List.of(parsed), lib);
+                        for( var other : scripts ) {
+                            if( !collected.contains(other) && single.modules().get(other.entry.uri) == other.module ) {
+                                collected.add(other);
+                                contained(other, "analysing", () -> collect(single.analysis(), other));
+                            }
+                        }
+                        adopt(single);
+                    });
+                }
                 return;
             }
             for( var parsed : scripts )
-                contained(parsed, "analysing", () -> collect(analysis, parsed));
+                contained(parsed, "analysing", () -> collect(analysis.analysis(), parsed));
+            adopt(analysis);
         }
+
+        /**
+         * An analysis, with the scripts that it was given by path.
+         */
+        private record Analysis(ScriptAnalysis analysis, Map<URI, Module> modules) {}
 
         /**
          * Analyse the given scripts with the scripts that they include,
          * transitively, which are the parsed scripts of the batch, or
          * else the built scripts of the project.
          */
-        private ScriptAnalysis analyse(List<Parsed> scripts, LibIndex lib) {
+        private Analysis analyse(List<Parsed> scripts, LibIndex lib) {
             var modules = new LinkedHashMap<URI, Module>();
             var queue = new ArrayDeque<URI>();
             for( var parsed : scripts ) {
@@ -780,7 +804,38 @@ final class Builder {
             var result = new ScriptAnalysis(STDLIB, NO_SOURCES, project.root, lib, PluginFunctions.NONE);
             result.add(modules.values());
             result.analyze();
-            return result;
+            return new Analysis(result, modules);
+        }
+
+        /**
+         * Let the included scripts from outside of the batch, which
+         * are fresh, take their results from a new analysis, which
+         * are the same as those of their last build, so that a project
+         * retains about one analysis of each script rather than every
+         * analysis that a script was given to.
+         */
+        private void adopt(Analysis analysis) {
+            for( var e : analysis.modules().entrySet() ) {
+                if( batch.containsKey(e.getKey()) )
+                    continue;
+                var entry = project.entry(e.getKey());
+                var module = e.getValue();
+                if( entry == null || entry.module != module || entry.internalError != null || entry.analysis == analysis.analysis() )
+                    continue;
+                try {
+                    var resolution = analysis.analysis().resolution(module);
+                    var typing = analysis.analysis().typing(module);
+                    entry.analysis = analysis.analysis();
+                    entry.resolution = resolution;
+                    entry.typing = typing;
+                }
+                catch( VirtualMachineError ex ) {
+                    throw ex;
+                }
+                catch( Throwable ex ) {
+                    // keeps the results of its last build
+                }
+            }
         }
 
         /**
@@ -798,12 +853,15 @@ final class Builder {
 
         /**
          * Get the parsed script of a path: the one of the batch, or else
-         * the last build of its entry, or null.
+         * the last build of its entry, or null. A script whose analysis
+         * failed is given too, as from outside of the batch, so that the
+         * analysis of its includers fails rather than reports a missing
+         * include.
          */
         private Module builtModule(URI uri) {
             if( batch.containsKey(uri) ) {
                 var parsed = batch.get(uri);
-                return parsed != null && parsed.isAnalysable() ? parsed.module : null;
+                return parsed != null ? parsed.module : null;
             }
             var entry = project.entry(uri);
             return entry != null ? entry.module : null;
