@@ -30,7 +30,6 @@ import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -66,7 +65,6 @@ class ConfigCompletionTest {
             .findFirst().orElse(null);
     }
 
-    @Disabled("nf-lang migration: phase L4")
     @Test
     void provideTopLevelCompletionsForPartialScopeName() {
         var server = TestServer.start();
@@ -83,7 +81,6 @@ class ConfigCompletionTest {
         assertThat(byLabel.get("workDir")).extracting(CompletionItem::getDetail).asString().startsWith("workDir:");
     }
 
-    @Disabled("nf-lang migration: phase L4")
     @Test
     void provideOptionCompletionsForConfigScope() {
         var server = TestServer.start();
@@ -98,7 +95,6 @@ class ConfigCompletionTest {
         assertThat(cpus.getDetail()).isEqualTo("cpus: Integer");
     }
 
-    @Disabled("nf-lang migration: phase L4")
     @Test
     void showEveryAcceptedTypeForOptionWithMultipleTypes() {
         var server = TestServer.start();
@@ -113,7 +109,6 @@ class ConfigCompletionTest {
         assertThat(byLabel.get("accelerator")).extracting(CompletionItem::getDetail).isEqualTo("accelerator: Integer | Map");
     }
 
-    @Disabled("nf-lang migration: phase L4")
     @Test
     void provideOptionCompletionsInsideProfileIgnoringProfileScope() {
         var server = TestServer.start();
@@ -132,7 +127,6 @@ class ConfigCompletionTest {
         assertThat(findByLabel(completions, "cpus")).extracting(CompletionItem::getDetail).isEqualTo("cpus: Integer");
     }
 
-    @Disabled("nf-lang migration: phase L4")
     @Test
     void markCompletionListIncompleteWhenItemsExceedMaxItems() {
         var server = TestServer.start();
@@ -144,6 +138,40 @@ class ConfigCompletionTest {
         assertThat(result).matches(Either::isRight, "is a completion list");
         assertThat(result.getRight()).matches(CompletionList::isIncomplete, "is incomplete");
         assertThat(result.getRight().getItems()).hasSize(1);
+    }
+
+    @Test
+    void provideProcessOptionsInsideProcessSelector() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process {
+                withName: 'FOO' {
+                    cp
+                }
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(2, 10));
+
+        // the selector is not part of the scope name
+        assertThat(findByLabel(completions, "cpus")).extracting(CompletionItem::getDetail).isEqualTo("cpus: Integer");
+    }
+
+    @Test
+    void provideParamsOfConfigFileAsMembersOfParams() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            params.outdir = 'results'
+            params.count = 2
+            process.ext.args = { params. }
+            """);
+        var completions = getCompletions(server, uri, new Position(2, 28));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).containsExactlyInAnyOrder("outdir", "count");
+        assertThat(findByLabel(completions, "count")).extracting(CompletionItem::getDetail).isEqualTo("count: Integer");
     }
 
     @Test

@@ -21,6 +21,7 @@ import nextflow.config.spec.SpecNode;
 import nextflow.lang.ast.ConfigFile;
 import nextflow.lang.diag.ErrorCode;
 import nextflow.lang.resolve.ConfigModule;
+import nextflow.lang.types.Type;
 import nextflow.lsp.ast.ConfigView;
 
 /**
@@ -55,6 +56,12 @@ final class ConfigEntryView extends EntryView implements ConfigView {
     public SpecNode.Scope getSpec(URI uri) {
         var entry = entry(uri);
         return entry != null ? entry.spec : null;
+    }
+
+    @Override
+    public Type.RecordType getParams(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.params : null;
     }
 
 }

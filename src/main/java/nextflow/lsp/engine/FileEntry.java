@@ -30,6 +30,7 @@ import nextflow.lang.resolve.ConfigModule;
 import nextflow.lang.resolve.Module;
 import nextflow.lang.resolve.Resolution;
 import nextflow.lang.source.SourceFile;
+import nextflow.lang.types.Type;
 import nextflow.lang.types.Typing;
 import nextflow.lsp.ast.EntryDiagnostic;
 import nextflow.lsp.spec.ParameterSchema;
@@ -116,6 +117,9 @@ final class FileEntry {
     // the config spec of a config file, with the scopes of its plugins, or null
     SpecNode.Scope spec;
 
+    // the params assigned by a config file, or null
+    Type.RecordType params;
+
     // the plugins declared by a config file
     List<PluginRef> pluginRefs = List.of();
 
@@ -178,6 +182,7 @@ final class FileEntry {
         parents = null;
         schema = null;
         spec = null;
+        params = null;
     }
 
     /**

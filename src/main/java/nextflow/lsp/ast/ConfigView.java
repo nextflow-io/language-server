@@ -20,6 +20,7 @@ import java.net.URI;
 import nextflow.config.spec.SpecNode;
 import nextflow.lang.ast.ConfigFile;
 import nextflow.lang.resolve.ConfigModule;
+import nextflow.lang.types.Type;
 
 /**
  * Read-only view of the built config files of a project.
@@ -56,5 +57,13 @@ public interface ConfigView extends AstView {
      * @param uri
      */
     SpecNode.Scope getSpec(URI uri);
+
+    /**
+     * Get the params assigned by a config file, with their types (the
+     * unknown type for a dynamic param), or null if the file is unknown.
+     *
+     * @param uri
+     */
+    Type.RecordType getParams(URI uri);
 
 }

@@ -24,7 +24,6 @@ import nextflow.lsp.TestWorkspace;
 import nextflow.lsp.services.SemanticTokensVisitor;
 import org.eclipse.lsp4j.SemanticTokensParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -69,7 +68,6 @@ class ScriptSemanticTokensTest {
         return st != null ? decode(st.getData()) : null;
     }
 
-    @Disabled("nf-lang migration: phase L4")
     @Test
     void emitFunctionTokenForIncludedName() {
         var server = TestServer.start();
@@ -90,7 +88,6 @@ class ScriptSemanticTokensTest {
         assertThat(server.call(s -> s.semanticTokensFull(new SemanticTokensParams(new TextDocumentIdentifier(uri)))).getData().size() % 5).isEqualTo(0);
     }
 
-    @Disabled("nf-lang migration: phase L4")
     @Test
     void noNegativeValuesForGStringWithInterpolatedValues() {
         var server = TestServer.start();
@@ -105,6 +102,60 @@ class ScriptSemanticTokensTest {
         var data = server.call(s -> s.semanticTokensFull(new SemanticTokensParams(new TextDocumentIdentifier(uri)))).getData();
 
         assertThat(data).allMatch(it -> it >= 0);
+    }
+
+    @Test
+    void tokenizeNamesByWhatTheyReferTo() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            process HELLO {
+                input:
+                val x
+
+                script:
+                "echo $x"
+            }
+
+            workflow FLOW {
+                take:
+                input
+
+                main:
+                ch = channel.of(input).map { v -> v * 2 }
+                HELLO(ch)
+                file('a.txt', checkIfExists: true).text
+
+                emit:
+                result = ch
+            }
+            """);
+        var tokens = getTokens(server, uri);
+
+        assertThat(tokens).contains(
+            // process input and its reference in an interpolated string
+            new Token(2, 4, 3, "function"),
+            new Token(2, 8, 1, "variable"),
+            new Token(5, 5, 5, "string"),
+            new Token(5, 11, 1, "variable"),
+            // take, variable, namespace, closure param
+            new Token(10, 4, 5, "parameter"),
+            new Token(13, 4, 2, "variable"),
+            new Token(13, 9, 7, "namespace"),
+            new Token(13, 20, 5, "variable"),
+            new Token(13, 33, 1, "parameter"),
+            new Token(13, 38, 1, "variable"),
+            // process call, named argument, property
+            new Token(14, 4, 5, "function"),
+            new Token(15, 18, 13, "parameter"),
+            new Token(15, 39, 4, "property"),
+            // emit name
+            new Token(18, 4, 6, "parameter"),
+            new Token(18, 13, 2, "variable")
+        );
+        // a function with several overloads and an untyped member call are not highlighted
+        assertThat(tokens).doesNotContain(new Token(13, 17, 2, "function"), new Token(15, 4, 4, "function"));
     }
 
     @Test

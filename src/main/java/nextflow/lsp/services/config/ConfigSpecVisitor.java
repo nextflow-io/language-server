@@ -121,6 +121,13 @@ public class ConfigSpecVisitor {
     }
 
     /**
+     * Get the params assigned by the file, after {@link #visit}.
+     */
+    public Type.RecordType getParams() {
+        return new Type.RecordType(new LinkedHashMap<>(params));
+    }
+
+    /**
      * Check the config file and return its errors and warnings.
      */
     public List<EntryDiagnostic> visit() {

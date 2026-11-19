@@ -56,6 +56,7 @@ import nextflow.lang.resolve.Resolution;
 import nextflow.lang.resolve.SourceLoader;
 import nextflow.lang.types.MethodDecl;
 import nextflow.lang.types.Stdlib;
+import nextflow.lang.types.Type;
 import nextflow.lang.types.Typing;
 import nextflow.lsp.ast.EntryDiagnostic;
 import nextflow.lsp.services.config.ConfigSpecVisitor;
@@ -181,6 +182,7 @@ final class Builder {
         ParameterSchema schema;
         // the config spec of a config file, with the scopes of its plugins
         SpecNode.Scope spec;
+        Type.RecordType params;
         List<EntryDiagnostic> diagnostics = List.of();
         ScriptAnalysis analysis;
         Resolution resolution;
@@ -740,6 +742,7 @@ final class Builder {
             parsed.diagnostics = diagnostics;
             parsed.pluginRefs.addAll(specs.getPluginRefs());
             parsed.spec = specs.getSpec();
+            parsed.params = specs.getParams();
         }
 
         /**
@@ -1095,6 +1098,7 @@ final class Builder {
             entry.diagnostics = List.copyOf(parsed.diagnostics);
             entry.schema = parsed.schema;
             entry.spec = parsed.spec;
+            entry.params = parsed.params;
             if( parsed.internalError == null ) {
                 entry.analysis = parsed.analysis;
                 entry.resolution = parsed.resolution;
