@@ -15,14 +15,19 @@
  */
 package nextflow.lsp.spec;
 
+import java.io.IOException;
+import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.google.gson.TypeAdapter;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import nextflow.lang.types.PropertyDecl;
 import nextflow.lang.types.Stdlib;
 import nextflow.lang.types.Type;
@@ -43,6 +48,9 @@ import static nextflow.lsp.spec.ConfigSpecFactory.asString;
 public final class ParameterSchema {
 
     public static final String FILE_NAME = "nextflow_schema.json";
+
+    // reads with the leniency of the reader, unlike JsonParser
+    private static final TypeAdapter<JsonElement> JSON_ELEMENT = new Gson().getAdapter(JsonElement.class);
 
     /**
      * A param of the schema.
@@ -69,18 +77,16 @@ public final class ParameterSchema {
     /**
      * Parse a parameter schema. The params are the properties of the
      * schema and of each of its definitions (`$defs`, `defs` or
-     * `definitions`). A schema that is not valid JSON is invalid.
+     * `definitions`). A schema that is not strictly valid JSON is invalid.
      *
      * @param text
      */
     public static ParameterSchema parse(String text) {
         JsonElement json;
         try {
-            if( text.isBlank() )
-                throw new IllegalArgumentException("empty file");
-            json = JsonParser.parseString(text);
+            json = parseStrict(text);
         }
-        catch( RuntimeException e ) {
+        catch( IOException | RuntimeException e ) {
             return new ParameterSchema(Map.of(), e.toString());
         }
         var schema = json instanceof JsonObject o ? o : new JsonObject();
@@ -108,6 +114,22 @@ public final class ParameterSchema {
             }
         }
         return new ParameterSchema(params, null);
+    }
+
+    /**
+     * Parse a JSON document strictly: Gson's lenient mode would accept
+     * comments, unquoted names and single quotes, which the runtime
+     * rejects.
+     */
+    private static JsonElement parseStrict(String text) throws IOException {
+        if( text.isBlank() )
+            throw new IllegalArgumentException("empty file");
+        var reader = new JsonReader(new StringReader(text));
+        reader.setLenient(false);
+        var result = JSON_ELEMENT.read(reader);
+        if( reader.peek() != JsonToken.END_DOCUMENT )
+            throw new IllegalArgumentException("unexpected content after the JSON document");
+        return result;
     }
 
     private static JsonObject asObject(JsonElement el) {

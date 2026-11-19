@@ -95,7 +95,8 @@ public class ResolvePluginIncludeVisitor {
     }
 
     /**
-     * Check the plugin includes of the script and return the errors.
+     * Check the plugin includes of the script and return the problems,
+     * as warnings, since they depend on the plugin registry.
      */
     public List<EntryDiagnostic> visit() {
         var result = new ArrayList<EntryDiagnostic>();
@@ -109,7 +110,7 @@ public class ResolvePluginIncludeVisitor {
             if( spec == null ) {
                 if( plugins.isPending(pluginName) )
                     continue;
-                result.add(EntryDiagnostic.of(Severity.ERROR, "Plugin '" + pluginName + "' does not exist or is not specified in the configuration file", node.span()));
+                result.add(EntryDiagnostic.of(Severity.WARNING, "Plugin '" + pluginName + "' does not exist or is not specified in the configuration file", node.span()));
                 continue;
             }
             for( var entry : node.names() ) {
@@ -122,7 +123,7 @@ public class ResolvePluginIncludeVisitor {
                     continue;
                 if( !findMethods(spec.operators(), entryName).isEmpty() )
                     continue;
-                result.add(EntryDiagnostic.of(Severity.ERROR, "Included name '" + entryName + "' is not defined in plugin '" + pluginName + "'", node.span()));
+                result.add(EntryDiagnostic.of(Severity.WARNING, "Included name '" + entryName + "' is not defined in plugin '" + pluginName + "'", node.span()));
             }
         }
         return result;

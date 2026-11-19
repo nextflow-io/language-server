@@ -15,10 +15,15 @@
  */
 package nextflow.lsp.services.script;
 
+import java.net.URI;
+
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
+import nextflow.lsp.engine.Need;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -123,6 +128,44 @@ class ScriptParameterSchemaTest {
         server.settle();
         assertThat(server.messages("main.nf"))
             .containsExactly("Failed to parse parameter schema -- check nextflow_schema.json for possible errors");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{ properties: { input: { type: 'string' } } }",
+        "{ \"properties\": {}, }",
+        "{ \"properties\": {} } {}",
+        "// comment\n{ \"properties\": {} }",
+        "properties"
+    })
+    void reportSchemaThatIsNotStrictJson(String schema) {
+        var server = start();
+        server.write("nextflow_schema.json", schema);
+        server.write("main.nf", """
+            workflow {
+                println(params.input)
+            }
+            """);
+        server.settle();
+        assertThat(server.messages("main.nf"))
+            .containsExactly("Failed to parse parameter schema -- check nextflow_schema.json for possible errors");
+    }
+
+    @Test
+    void readSchemaOfScriptWithSyntaxErrors() {
+        var server = start();
+        server.write("nextflow_schema.json", SCHEMA);
+        server.open("main.nf", """
+            workflow {
+                println(params.)
+            }
+            """);
+        server.settle();
+        var uri = URI.create(server.uri("main.nf"));
+        var schema = server.call(Need.FILE, "main.nf", null, (context) -> context.project().scriptView().getParameterSchema(uri));
+        assertThat(schema).isNotNull();
+        assertThat(schema.params()).containsOnlyKeys("outdir", "input", "max_cpus");
+        assertThat(server.messages("main.nf")).doesNotContain("Unrecognized parameter ``");
     }
 
     @Test

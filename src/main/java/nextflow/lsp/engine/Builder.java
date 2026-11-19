@@ -464,12 +464,13 @@ final class Builder {
 
         /**
          * Read the parameter schema next to a script, if the script has
-         * an entry workflow without a params block. Runs on the read
+         * an entry workflow without a params block, also while the script
+         * is malformed (for completion of `params.`). Runs on the read
          * pool, so it must not touch any shared state. A schema that
          * cannot be read is ignored, as if it did not exist.
          */
         private void readSchema(Parsed parsed) {
-            if( !parsed.module.isWellFormed() || ParameterSchemaVisitor.entryWorkflow(parsed.module) == null )
+            if( ParameterSchemaVisitor.entryWorkflow(parsed.module) == null )
                 return;
             var files = workspace.engine().environment().files();
             var path = parsed.entry.path.getParent().resolve(ParameterSchema.FILE_NAME);
@@ -732,7 +733,10 @@ final class Builder {
                     return workspace.plugins().lookup(ref).pending();
                 }
             });
-            diagnostics.addAll(specs.visit());
+            // a malformed config reports only syntax errors, but its spec and plugins are still used
+            var specDiagnostics = specs.visit();
+            if( config.isWellFormed() )
+                diagnostics.addAll(specDiagnostics);
             parsed.diagnostics = diagnostics;
             parsed.pluginRefs.addAll(specs.getPluginRefs());
             parsed.spec = specs.getSpec();
