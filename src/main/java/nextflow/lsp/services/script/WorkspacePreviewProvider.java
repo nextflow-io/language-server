@@ -15,17 +15,10 @@
  */
 package nextflow.lsp.services.script;
 
-import java.net.URI;
-import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 
 import nextflow.lsp.ast.ScriptView;
-import nextflow.script.ast.ProcessNode;
-import nextflow.script.ast.WorkflowNode;
 import org.eclipse.lsp4j.jsonrpc.CancelChecker;
-
-import static nextflow.script.types.TypeCheckingUtils.*;
 
 /**
  *
@@ -43,43 +36,8 @@ public class WorkspacePreviewProvider {
     }
 
     public Map<String,Object> preview() {
-        var result = ast.getUris().stream()
-            .filter(uri -> !ast.hasSyntaxErrors(uri))
-            .flatMap(uri -> definitions(uri))
-            .toList();
-        return Map.of("result", result);
-    }
-
-    private Stream<? extends Object> definitions(URI uri) {
-        cancelChecker.checkCanceled();
-        var processes = ast.getProcessNodes(uri).stream()
-            .map(pn -> Map.of(
-                "name", pn.getName(),
-                "type", "process",
-                "path", uri.getPath(),
-                "line", pn.getLineNumber() - 1
-            ));
-        var workflows = ast.getWorkflowNodes(uri).stream()
-            .map(wn -> Map.of(
-                "name", wn.isEntry() ? "<entry>" : wn.getName(),
-                "type", "workflow",
-                "path", uri.getPath(),
-                "line", wn.getLineNumber() - 1,
-                "children", children(wn)
-            ));
-        return Stream.concat(processes, workflows);
-    }
-
-    private List<? extends Object> children(WorkflowNode node) {
-        return new OutgoingCallsVisitor().apply(node).stream()
-            .map(call -> resolveMethodCall(call))
-            .filter(mn -> mn instanceof ProcessNode || mn instanceof WorkflowNode)
-            .distinct()
-            .map(mn -> Map.of(
-                "name", mn.getName() != null ? mn.getName() : "<entry>",
-                "path", ast.getURI(mn).getPath()
-            ))
-            .toList();
+        // TODO(nf-lang migration): restored in phase L5
+        return Map.of();
     }
 
 }

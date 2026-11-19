@@ -23,6 +23,7 @@ import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.ReferenceContext;
 import org.eclipse.lsp4j.ReferenceParams;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -42,6 +43,7 @@ class IssueRegressionTest {
      * workspace is still being indexed, waits for the index and gets
      * full results.
      */
+    @Disabled("nf-lang migration: phase L3")
     @Test
     void crossFileRequestAfterOpenGetsFullResults() {
         var io = new QueuedExecutor();

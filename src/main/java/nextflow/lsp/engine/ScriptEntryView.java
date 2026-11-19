@@ -20,14 +20,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import nextflow.lang.analysis.ScriptAnalysis;
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.ScriptFile;
+import nextflow.lang.resolve.Module;
+import nextflow.lang.types.Typing;
+import nextflow.lsp.ast.Located;
 import nextflow.lsp.ast.ScriptView;
-import nextflow.script.ast.FunctionNode;
-import nextflow.script.ast.IncludeNode;
-import nextflow.script.ast.ProcessNode;
-import nextflow.script.ast.ScriptNode;
-import nextflow.script.ast.WorkflowNode;
-import org.codehaus.groovy.ast.AnnotatedNode;
-import org.codehaus.groovy.ast.ClassNode;
 
 /**
  * View of the built scripts of a project.
@@ -46,101 +45,56 @@ final class ScriptEntryView extends EntryView implements ScriptView {
         return project.root;
     }
 
-    private List<ScriptNode> getScriptNodes() {
-        var result = new ArrayList<ScriptNode>();
-        for( var entry : entries().values() ) {
-            if( entry.unit.getAST() instanceof ScriptNode sn )
-                result.add(sn);
+    @Override
+    public Module getModule(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.module : null;
+    }
+
+    @Override
+    public ScriptFile getScriptFile(URI uri) {
+        var module = getModule(uri);
+        return module != null ? module.root() : null;
+    }
+
+    @Override
+    public Typing getTyping(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.typing : null;
+    }
+
+    @Override
+    public ScriptAnalysis getAnalysis(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.analysis : null;
+    }
+
+    @Override
+    public List<Decl.Include> getIncludes(URI uri) {
+        return getDeclarations(uri, Decl.Include.class);
+    }
+
+    @Override
+    public <T extends Decl> List<Located<T>> getDeclarations(Class<T> type) {
+        var result = new ArrayList<Located<T>>();
+        for( var uri : getUris() ) {
+            for( var decl : getDeclarations(uri, type) )
+                result.add(new Located<>(uri, decl));
         }
         return result;
     }
 
     @Override
-    public ScriptNode getScriptNode(URI uri) {
-        var sourceUnit = getSourceUnit(uri);
-        return sourceUnit != null && sourceUnit.getAST() instanceof ScriptNode sn ? sn : null;
-    }
-
-    @Override
-    public List<IncludeNode> getIncludeNodes(URI uri) {
-        var scriptNode = getScriptNode(uri);
-        return scriptNode != null ? scriptNode.getIncludes() : List.of();
-    }
-
-    @Override
-    public List<AnnotatedNode> getDefinitions() {
-        var result = new ArrayList<AnnotatedNode>();
-        result.addAll(getFunctionNodes());
-        result.addAll(getProcessNodes());
-        result.addAll(getWorkflowNodes());
-        result.addAll(getTypeNodes());
+    public <T extends Decl> List<T> getDeclarations(URI uri, Class<T> type) {
+        var root = getScriptFile(uri);
+        if( root == null )
+            return List.of();
+        var result = new ArrayList<T>();
+        for( var decl : root.decls() ) {
+            if( type.isInstance(decl) )
+                result.add(type.cast(decl));
+        }
         return result;
-    }
-
-    @Override
-    public List<AnnotatedNode> getDefinitions(URI uri) {
-        var result = new ArrayList<AnnotatedNode>();
-        result.addAll(getFunctionNodes(uri));
-        result.addAll(getProcessNodes(uri));
-        result.addAll(getWorkflowNodes(uri));
-        result.addAll(getTypeNodes(uri));
-        return result;
-    }
-
-    @Override
-    public List<WorkflowNode> getWorkflowNodes() {
-        var result = new ArrayList<WorkflowNode>();
-        for( var script : getScriptNodes() )
-            result.addAll(script.getWorkflows());
-        return result;
-    }
-
-    @Override
-    public List<WorkflowNode> getWorkflowNodes(URI uri) {
-        var scriptNode = getScriptNode(uri);
-        return scriptNode != null ? scriptNode.getWorkflows() : List.of();
-    }
-
-    @Override
-    public List<ProcessNode> getProcessNodes() {
-        var result = new ArrayList<ProcessNode>();
-        for( var script : getScriptNodes() )
-            result.addAll(script.getProcesses());
-        return result;
-    }
-
-    @Override
-    public List<ProcessNode> getProcessNodes(URI uri) {
-        var scriptNode = getScriptNode(uri);
-        return scriptNode != null ? scriptNode.getProcesses() : List.of();
-    }
-
-    @Override
-    public List<FunctionNode> getFunctionNodes() {
-        var result = new ArrayList<FunctionNode>();
-        for( var script : getScriptNodes() )
-            result.addAll(script.getFunctions());
-        return result;
-    }
-
-    @Override
-    public List<FunctionNode> getFunctionNodes(URI uri) {
-        var scriptNode = getScriptNode(uri);
-        return scriptNode != null ? scriptNode.getFunctions() : List.of();
-    }
-
-    @Override
-    public List<ClassNode> getTypeNodes() {
-        var result = new ArrayList<ClassNode>();
-        for( var script : getScriptNodes() )
-            result.addAll(script.getTypes());
-        return result;
-    }
-
-    @Override
-    public List<ClassNode> getTypeNodes(URI uri) {
-        var scriptNode = getScriptNode(uri);
-        return scriptNode != null ? scriptNode.getTypes() : List.of();
     }
 
 }

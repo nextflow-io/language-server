@@ -16,9 +16,12 @@
 package nextflow.lsp.engine;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.util.Map;
 
+import nextflow.lang.ast.Decl;
+import nextflow.lang.resolve.Symbol;
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
 import org.junit.jupiter.api.Test;
@@ -214,6 +217,48 @@ class WorkspaceBuildIncludesTest {
         server.settle();
         assertThat(server.messages("main.nf")).anyMatch(m -> m.startsWith("Invalid include source"));
         assertThat(server.client().getNonEmptyDiagnostics()).isEqualTo(WorkspaceBuildTest.freshDiagnostics(Map.of()));
+    }
+
+    @Test
+    void resolveIncludesOfAScriptWithSyntaxErrors() {
+        var server = start();
+        server.write("mod.nf", "workflow FOO {}\n");
+        server.open("main.nf", """
+            include { FOO } from './mod.nf'
+            workflow {
+                FOO(
+            }
+            """);
+        server.settle();
+        var uri = URI.create(server.uri("main.nf"));
+        var target = server.call(Need.FILE, "main.nf", null, (context) -> {
+            var scripts = context.project().scriptView();
+            var include = scripts.getIncludes(uri).get(0);
+            return scripts.getResolution(uri).refs().get(include.names().get(0));
+        });
+        assertThat(target).isInstanceOf(Symbol.TopLevel.class);
+        assertThat(((Symbol.TopLevel) target).module().uri()).isEqualTo(URI.create(server.uri("mod.nf")));
+    }
+
+    @Test
+    void resolveIncludesToTheBuiltModuleOfAFreshDependency() {
+        var server = start();
+        server.write("mod.nf", "workflow FOO {}\n");
+        server.write("main.nf", "include { FOO } from './mod.nf'\nworkflow { FOO() }\n");
+        server.settle();
+
+        var before = server.parses();
+        server.open("main.nf", "include { FOO } from './mod.nf'\nworkflow {\n    FOO()\n}\n");
+        var mainUri = URI.create(server.uri("main.nf"));
+        var modUri = URI.create(server.uri("mod.nf"));
+        var same = server.call(Need.FILE, "main.nf", false, (context) -> {
+            var scripts = context.project().scriptView();
+            var include = scripts.getIncludes(mainUri).get(0);
+            var target = (Symbol.TopLevel) scripts.getResolution(mainUri).refs().get(include.names().get(0));
+            return target.decl() == scripts.getDeclarations(modUri, Decl.Workflow.class).get(0);
+        });
+        assertThat(server.parsesSince(before)).isEqualTo(Map.of("main.nf", 1));
+        assertThat(same).as("include resolves to the declaration of the built module").isTrue();
     }
 
 }

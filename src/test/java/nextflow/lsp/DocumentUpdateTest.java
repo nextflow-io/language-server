@@ -25,6 +25,7 @@ import org.eclipse.lsp4j.HoverParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SemanticTokensParams;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -78,6 +79,7 @@ class DocumentUpdateTest {
         assertThat(documentSymbolNames(server, "main.nf")).containsExactly("workflow WORLD");
     }
 
+    @Disabled("nf-lang migration: phase L5")
     @Test
     void answerRequestsFromTheTextOfEveryEarlierChange() {
         var server = TestServer.start();

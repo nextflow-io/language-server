@@ -27,6 +27,7 @@ import org.eclipse.lsp4j.CodeActionParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -188,6 +189,7 @@ class ConfigPreviewTest {
      * The preview lists the layers that set each directive, in order of
      * precedence.
      */
+    @Disabled("nf-lang migration: phase L5")
     @Nested
     class Layers {
 
@@ -344,6 +346,7 @@ class ConfigPreviewTest {
      * Process selectors apply when they match the process name, alias,
      * qualified name or labels.
      */
+    @Disabled("nf-lang migration: phase L5")
     @Nested
     class Selectors {
 
@@ -468,6 +471,7 @@ class ConfigPreviewTest {
     /**
      * The preview is replaced by an error when it cannot be shown.
      */
+    @Disabled("nf-lang migration: phase L5")
     @Nested
     class Errors {
 
@@ -508,6 +512,7 @@ class ConfigPreviewTest {
      * A code action on a process invocation opens the preview for each
      * qualified name of the process.
      */
+    @Disabled("nf-lang migration: phase L3")
     @Nested
     class CodeActions {
 

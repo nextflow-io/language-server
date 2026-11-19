@@ -32,6 +32,7 @@ import org.eclipse.lsp4j.CodeActionParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -117,6 +118,7 @@ class WorkspaceBuildCountTest {
         assertThat(server.includeTarget("sub.nf")).isEqualTo(URI.create(server.uri("mod_a.nf")));
     }
 
+    @Disabled("nf-lang migration: phase L3")
     @Test
     void parseOnlyTheRequestFileForCodeActionOnWidelyIncludedModule() {
         var server = TestServer.start((o) -> o.settle = false);

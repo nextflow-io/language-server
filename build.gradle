@@ -5,7 +5,16 @@ plugins {
   id 'java'
 }
 
+// nf-lang 26.11.0-edge comes only from a dedicated local repo (`make nf-lang`), so that
+// ~/.m2 (where Nextflow master publishes the same version) cannot shadow it
+def nfLangRepo = providers.gradleProperty('nfLangRepo')
+  .orElse("${rootDir}/../worktrees/nextflow/handwritten-parser/nextflow/build/nf-lang-repo").get()
+
 repositories {
+  exclusiveContent {
+    forRepository { maven { url = file(nfLangRepo) } }
+    filter { includeVersion('io.nextflow', 'nf-lang', '26.11.0-edge') }
+  }
   mavenLocal()
   mavenCentral()
   maven { url = "https://s3-eu-west-1.amazonaws.com/maven.seqera.io/releases" }
@@ -68,7 +77,7 @@ configurations.matching { it.name in ['compileClasspath', 'runtimeClasspath', 't
 dependencies {
   groovyCompiler 'org.apache.groovy:groovy:4.0.33'
 
-  implementation 'io.nextflow:nf-lang:26.10.4'
+  implementation 'io.nextflow:nf-lang:26.11.0-edge'
   implementation 'org.apache.groovy:groovy:4.0.33'
   implementation 'org.apache.groovy:groovy-json:4.0.33'
   // Jackson is only used internally (by YamlConverter) when YAML is actually parsed or built,
@@ -102,6 +111,13 @@ dependencies {
 }
 
 sourceSets {
+  test {
+    java {
+      // nf-lang migration: tests of the removed Groovy-based API, rewritten in phase L2 (ConfigSpecTest) and L3 (ASTNodeStringUtilsTest)
+      exclude 'nextflow/lsp/services/config/ConfigSpecTest.java'
+      exclude 'nextflow/lsp/ast/ASTNodeStringUtilsTest.java'
+    }
+  }
   spec {
     groovy.srcDir 'src/spec/groovy'
     compileClasspath += configurations.nextflowRuntime

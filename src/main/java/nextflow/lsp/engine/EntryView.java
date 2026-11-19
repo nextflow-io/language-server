@@ -17,29 +17,24 @@ package nextflow.lsp.engine;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import nextflow.lang.ast.ConfigFile;
+import nextflow.lang.ast.Node;
+import nextflow.lang.ast.NodeMap;
+import nextflow.lang.ast.Nodes;
+import nextflow.lang.ast.ScriptFile;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.source.Comment;
+import nextflow.lang.source.SourceFile;
 import nextflow.lsp.ast.AstView;
+import nextflow.lsp.ast.EntryDiagnostic;
 import nextflow.lsp.util.LanguageServerUtils;
-import nextflow.lsp.util.Positions;
-import nextflow.script.ast.ASTNodeMarker;
-import nextflow.script.control.PhaseAware;
-import nextflow.script.control.Phases;
-import nextflow.script.formatter.Comment;
-import nextflow.script.formatter.Comments;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.control.SourceUnit;
-import org.codehaus.groovy.control.messages.WarningMessage;
-import org.codehaus.groovy.syntax.SyntaxException;
 import org.eclipse.lsp4j.Position;
-import org.eclipse.lsp4j.Range;
-import org.eclipse.lsp4j.util.Ranges;
 
 /**
  * View of the built entries of one kind in a project.
@@ -85,24 +80,13 @@ abstract class EntryView implements AstView {
      * @param uri
      */
     protected FileEntry entry(URI uri) {
+        var entries = entries();
         if( uri == null )
             return null;
-        var entries = entries();
         var result = entries.get(uri);
         if( result != null )
             return result;
         return Uris.canonical(uri).map(entries::get).orElse(null);
-    }
-
-    /**
-     * Get the entry that contains an indexed node, if it is of this kind.
-     *
-     * @param node
-     */
-    private FileEntry ownerOf(ASTNode node) {
-        engine.checkEngineThread();
-        var owner = project.ownerOf(node);
-        return owner != null && owner.kind == kind ? owner : null;
     }
 
     @Override
@@ -111,187 +95,125 @@ abstract class EntryView implements AstView {
     }
 
     @Override
-    public SourceUnit getSourceUnit(URI uri) {
-        var entry = entry(uri);
-        return entry != null ? entry.unit : null;
+    public boolean hasAST(URI uri) {
+        return entry(uri) != null;
     }
 
     @Override
-    public boolean hasAST(URI uri) {
-        var sourceUnit = getSourceUnit(uri);
-        return sourceUnit != null && sourceUnit.getAST() != null;
+    public SourceFile getSource(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.source() : null;
+    }
+
+    @Override
+    public Node getRoot(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.root() : null;
+    }
+
+    @Override
+    public Resolution getResolution(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.resolution : null;
     }
 
     @Override
     public boolean hasErrors(URI uri) {
         var entry = entry(uri);
-        return entry != null && (!entry.errors.isEmpty() || entry.internalError != null);
-    }
-
-    @Override
-    public List<SyntaxException> getErrors(URI uri) {
-        var entry = entry(uri);
-        return entry != null ? entry.errors : List.of();
-    }
-
-    @Override
-    public List<WarningMessage> getWarnings(URI uri) {
-        var entry = entry(uri);
-        return entry != null ? entry.warnings : List.of();
+        return entry != null && (entry.internalError != null || entry.diagnostics.stream().anyMatch(EntryDiagnostic::isError));
     }
 
     @Override
     public boolean hasSyntaxErrors(URI uri) {
-        return getErrors(uri).stream()
-            .anyMatch(error -> error instanceof PhaseAware pa ? pa.getPhase() == Phases.SYNTAX : true);
+        return getDiagnostics(uri).stream().anyMatch(EntryDiagnostic::syntax);
     }
 
     @Override
-    public Collection<ASTNode> getNodes() {
-        var result = new ArrayList<ASTNode>();
-        for( var entry : entries().values() )
-            result.addAll(entry.nodes);
-        return result;
-    }
-
-    @Override
-    public Collection<ASTNode> getNodes(URI uri) {
+    public List<EntryDiagnostic> getDiagnostics(URI uri) {
         var entry = entry(uri);
-        return entry != null ? entry.nodes : List.of();
+        return entry != null ? entry.diagnostics : List.of();
     }
 
     @Override
-    public URI getURI(ASTNode node) {
-        var owner = ownerOf(node);
-        return owner != null ? owner.uri : null;
+    public NodeMap<Node> getParents(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.parents() : null;
     }
 
     @Override
-    public ASTNode getParent(ASTNode child) {
-        if( child == null )
-            return null;
-        var owner = ownerOf(child);
-        return owner != null ? owner.parents.get(child) : null;
+    public Node getParent(URI uri, Node node) {
+        var parents = getParents(uri);
+        return parents != null && node != null ? parents.get(node) : null;
     }
 
     @Override
-    public ASTNode getNodeAtPosition(URI uri, Position position) {
+    public Node getNodeAtPosition(URI uri, Position position) {
         var entry = entry(uri);
         if( entry == null )
             return null;
-        var nodeToRange = new HashMap<ASTNode, Range>();
-        return entry.nodes.stream()
-            .filter((node) -> {
-                if( node.getLineNumber() == -1 )
-                    return false;
-                var range = LanguageServerUtils.astNodeToRange(node);
-                if( range == null )
-                    return false;
-                if( !Ranges.containsPosition(range, position) )
-                    return false;
-                nodeToRange.put(node, range);
-                return true;
-            })
-            .sorted((n1, n2) -> {
-                // select node with later start position
-                var r1 = nodeToRange.get(n1);
-                var r2 = nodeToRange.get(n2);
-                var cmpStart = Positions.COMPARATOR.compare(r1.getStart(), r2.getStart());
-                if( cmpStart != 0 )
-                    return -cmpStart;
-                // select node with earlier end position
-                var cmpEnd = Positions.COMPARATOR.compare(r1.getEnd(), r2.getEnd());
-                if( cmpEnd != 0 )
-                    return cmpEnd;
-                // select the most descendant node
-                if( contains(n1, n2) )
-                    return 1;
-                if( contains(n2, n1) )
-                    return -1;
-                return 0;
-            })
-            .findFirst().orElse(null);
-    }
-
-    @Override
-    public List<ASTNode> getNodesAtPosition(URI uri, Position position) {
-        var result = new ArrayList<ASTNode>();
-        var current = getNodeAtPosition(uri, position);
-        while( current != null ) {
-            result.add(current);
-            current = getParent(current);
-        }
-        return result;
+        return nodeAt(entry.root(), LanguageServerUtils.toOffset(entry.source(), position));
     }
 
     /**
-     * Determine whether a node is a direct or indirect parent of
-     * another node.
+     * Get the innermost node whose span contains an offset, including
+     * its end. Of two adjacent nodes that contain the offset, the one
+     * that starts later is chosen, so that `a.|b` is in `b`.
      *
-     * @param ancestor
-     * @param descendant
+     * @param root
+     * @param offset
      */
-    private boolean contains(ASTNode ancestor, ASTNode descendant) {
-        var current = getParent(descendant);
-        while( current != null ) {
-            if( current == ancestor )
-                return true;
-            current = getParent(current);
+    static Node nodeAt(Node root, int offset) {
+        if( !contains(root, offset) )
+            return null;
+        var current = root;
+        while( true ) {
+            var best = new Node[1];
+            Nodes.forEachChild(current, (child) -> {
+                if( child != null && contains(child, offset) && (best[0] == null || child.span().start() >= best[0].span().start()) )
+                    best[0] = child;
+            });
+            if( best[0] == null )
+                return current;
+            current = best[0];
         }
-        return false;
+    }
+
+    private static boolean contains(Node node, int offset) {
+        var span = node.span();
+        return span != null && !span.isNone() && span.start() <= offset && offset <= span.end();
+    }
+
+    @Override
+    public List<Node> getNodesAtPosition(URI uri, Position position) {
+        var result = new ArrayList<Node>();
+        var parents = getParents(uri);
+        var current = getNodeAtPosition(uri, position);
+        while( current != null ) {
+            result.add(current);
+            current = parents.get(current);
+        }
+        return result;
     }
 
     @Override
     public boolean isCommentPosition(URI uri, Position position) {
-        var sourceUnit = getSourceUnit(uri);
-        var moduleNode = sourceUnit != null ? sourceUnit.getAST() : null;
-        if( moduleNode == null )
+        var entry = entry(uri);
+        if( entry == null )
             return false;
-        var comments = (Comments) moduleNode.getNodeMetaData(ASTNodeMarker.COMMENTS);
-        if( comments == null )
-            return false;
-        var offset = Comment.position(position.getLine() + 1, position.getCharacter() + 1);
-        return comments.getComments().stream().anyMatch(c -> c.start() <= offset && offset <= c.end());
-    }
-
-    @Override
-    public String getSourceText(ASTNode node, boolean leadingIndent, int maxLines) {
-        var uri = getURI(node);
-        if( uri == null )
-            return null;
-        var sourceUnit = getSourceUnit(uri);
-        if( sourceUnit == null )
-            return null;
-        var builder = new StringBuilder();
-        var first = node.getLineNumber();
-        var last = node.getLastLineNumber();
-        var firstCol = node.getColumnNumber();
-        var lastCol = node.getLastColumnNumber();
-        var lastWithMax = maxLines != -1 && first + maxLines < last
-            ? first + maxLines - 1
-            : last;
-        for( int i = first; i <= lastWithMax; i++ ) {
-            var line = sourceUnit.getSource().getLine(i, null);
-
-            if( i == first && leadingIndent ) {
-                int k = 0;
-                while( k < line.length() && line.charAt(k) == ' ' )
-                    k++;
-                builder.append( line.substring(0, k) );
-            }
-
-            var begin = (i == first) ? firstCol - 1 : 0;
-            var end = (i == last) ? lastCol - 1 : line.length();
-            builder.append( line.substring(begin, end) );
-            builder.append('\n');
+        var offset = LanguageServerUtils.toOffset(entry.source(), position);
+        for( var comment : comments(entry.root()) ) {
+            if( comment.span().start() <= offset && offset <= comment.span().end() )
+                return true;
         }
-
-        return builder.toString();
+        return false;
     }
 
-    @Override
-    public String getSourceText(ASTNode node) {
-        return getSourceText(node, true, -1);
+    private static List<Comment> comments(Node root) {
+        if( root instanceof ScriptFile sf )
+            return sf.comments();
+        if( root instanceof ConfigFile cf )
+            return cf.comments();
+        return List.of();
     }
 
 }

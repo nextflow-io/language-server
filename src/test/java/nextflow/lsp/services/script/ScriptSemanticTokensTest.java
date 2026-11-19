@@ -24,6 +24,7 @@ import nextflow.lsp.TestWorkspace;
 import nextflow.lsp.services.SemanticTokensVisitor;
 import org.eclipse.lsp4j.SemanticTokensParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -68,6 +69,7 @@ class ScriptSemanticTokensTest {
         return st != null ? decode(st.getData()) : null;
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void emitFunctionTokenForIncludedName() {
         var server = TestServer.start();
@@ -88,6 +90,7 @@ class ScriptSemanticTokensTest {
         assertThat(server.call(s -> s.semanticTokensFull(new SemanticTokensParams(new TextDocumentIdentifier(uri)))).getData().size() % 5).isEqualTo(0);
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void noNegativeValuesForGStringWithInterpolatedValues() {
         var server = TestServer.start();

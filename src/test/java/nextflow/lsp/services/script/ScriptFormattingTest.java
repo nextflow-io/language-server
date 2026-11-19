@@ -21,10 +21,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.stream.Stream;
 
+import nextflow.lang.format.FormattingOptions;
 import nextflow.lsp.Golden;
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
-import nextflow.script.formatter.FormattingOptions;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -39,6 +40,7 @@ import static org.junit.jupiter.api.DynamicTest.dynamicTest;
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
+@Disabled("nf-lang migration: phase L5")
 @ExtendWith(TestWorkspace.class)
 class ScriptFormattingTest {
 

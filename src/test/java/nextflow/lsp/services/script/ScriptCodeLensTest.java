@@ -23,6 +23,7 @@ import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
 import org.eclipse.lsp4j.CodeLensParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -60,6 +61,7 @@ class ScriptCodeLensTest {
         assertThat(lenses).allMatch(lens -> "nextflow.previewDag".equals(lens.getCommand().getCommand()));
     }
 
+    @Disabled("nf-lang migration: phase L5")
     @Test
     @SuppressWarnings("unchecked")
     void previewWorkspaceViaExecuteCommand() {

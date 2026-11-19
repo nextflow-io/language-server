@@ -17,15 +17,13 @@ package nextflow.lsp.services.script;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import nextflow.lang.ast.Decl;
+import nextflow.lang.source.SourceFile;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.CodeLensProvider;
-import nextflow.lsp.services.script.dag.DataflowVisitor;
-import nextflow.lsp.services.script.dag.MermaidRenderer;
-import nextflow.lsp.util.Logger;
 import nextflow.lsp.util.LanguageServerUtils;
 import org.eclipse.lsp4j.CodeLens;
 import org.eclipse.lsp4j.Command;
@@ -38,8 +36,6 @@ import static nextflow.lsp.util.JsonUtils.asJson;
  * @author Ben Sherman <bentshermann@gmail.com>
  */
 public class ScriptCodeLensProvider implements CodeLensProvider {
-
-    private static Logger log = Logger.getInstance();
 
     private ScriptView ast;
 
@@ -54,66 +50,38 @@ public class ScriptCodeLensProvider implements CodeLensProvider {
      */
     @Override
     public List<CodeLens> codeLens(TextDocumentIdentifier textDocument) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing code lens");
-            return Collections.emptyList();
-        }
-
         var uri = URI.create(textDocument.getUri());
-        if( !ast.hasAST(uri) )
-            return Collections.emptyList();
+        var source = ast.getSource(uri);
+        if( source == null )
+            return List.of();
 
         // add "Preview DAG" code lens for each workflow
         var result = new ArrayList<CodeLens>();
-        for( var wn : ast.getWorkflowNodes(uri) ) {
-            var range = LanguageServerUtils.astNodeToRange(wn);
-            if( range == null )
-                continue;
-            var arguments = List.of(asJson(uri.toString()), asJson(wn.getName()));
-            var command = new Command("Preview DAG", "nextflow.previewDag", arguments);
-            result.add(new CodeLens(range, command, null));
+        for( var decl : ast.getDeclarations(uri, Decl.class) ) {
+            if( decl instanceof Decl.Workflow wn )
+                addCodeLens(result, uri, source, decl, "Preview DAG", "nextflow.previewDag", wn.name().text());
+            else if( decl instanceof Decl.UnnamedWorkflow )
+                addCodeLens(result, uri, source, decl, "Preview DAG", "nextflow.previewDag", null);
         }
 
         // add "Preview config" code lens for each process
-        for( var pn : ast.getProcessNodes(uri) ) {
-            var range = LanguageServerUtils.astNodeToRange(pn);
-            if( range == null )
-                continue;
-            var arguments = List.of(asJson(uri.toString()), asJson(pn.getName()));
-            var command = new Command("Preview config", "nextflow.previewConfig", arguments);
-            result.add(new CodeLens(range, command, null));
-        }
+        for( var pn : ast.getDeclarations(uri, Decl.Process.class) )
+            addCodeLens(result, uri, source, pn, "Preview config", "nextflow.previewConfig", pn.name().text());
 
         return result;
     }
 
-    /**
-     * Generate the DAG for a given workflow as a Mermaid diagram.
-     *
-     * @param documentUri
-     * @param name
-     * @param direction
-     * @param verbose
-     */
+    private static void addCodeLens(List<CodeLens> result, URI uri, SourceFile source, Decl decl, String title, String command, String name) {
+        var range = LanguageServerUtils.toRange(source, decl.span());
+        if( range == null )
+            return;
+        var arguments = List.of(asJson(uri.toString()), asJson(name));
+        result.add(new CodeLens(range, new Command(title, command, arguments), null));
+    }
+
     public Map<String,String> previewDag(String documentUri, String name, String direction, boolean verbose) {
-        var uri = URI.create(documentUri);
-        if( !ast.hasAST(uri) || ast.hasErrors(uri) )
-            return Map.of("error", "DAG preview cannot be shown because the script has errors.");
-
-        var sourceUnit = ast.getSourceUnit(uri);
-        return ast.getWorkflowNodes(uri).stream()
-            .filter(wn -> wn.isEntry() ? name == null : wn.getName().equals(name))
-            .findFirst()
-            .map((wn) -> {
-                var visitor = new DataflowVisitor(sourceUnit, ast, verbose);
-                visitor.visit();
-
-                var graph = visitor.getGraph(wn.isEntry() ? "<entry>" : wn.getName());
-                var result = new MermaidRenderer(direction, verbose).render(wn.getName(), graph);
-                log.debug(result);
-                return Map.of("result", result);
-            })
-            .orElse(null);
+        // TODO(nf-lang migration): restored in phase L5
+        return Map.of();
     }
 
 }

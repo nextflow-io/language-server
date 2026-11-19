@@ -19,13 +19,11 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.List;
 
-import nextflow.script.ast.FunctionNode;
-import nextflow.script.ast.IncludeNode;
-import nextflow.script.ast.ProcessNode;
-import nextflow.script.ast.ScriptNode;
-import nextflow.script.ast.WorkflowNode;
-import org.codehaus.groovy.ast.AnnotatedNode;
-import org.codehaus.groovy.ast.ClassNode;
+import nextflow.lang.analysis.ScriptAnalysis;
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.ScriptFile;
+import nextflow.lang.resolve.Module;
+import nextflow.lang.types.Typing;
 
 /**
  * Read-only view of the built scripts of a project.
@@ -41,32 +39,56 @@ public interface ScriptView extends AstView {
     Path getProjectDir();
 
     /**
+     * Get the parsed script, or null if the script is unknown.
+     *
+     * @param uri
+     */
+    Module getModule(URI uri);
+
+    /**
      * Get the AST of a script, or null if the script is unknown.
      *
      * @param uri
      */
-    ScriptNode getScriptNode(URI uri);
+    ScriptFile getScriptFile(URI uri);
 
-    List<IncludeNode> getIncludeNodes(URI uri);
+    /**
+     * Get the types of a typed script without errors, or null.
+     *
+     * @param uri
+     */
+    Typing getTyping(URI uri);
 
-    List<AnnotatedNode> getDefinitions();
+    /**
+     * Get the analysis that a script was built with, for on-demand
+     * queries (such as the type of an expression), or null if the
+     * script is unknown or its analysis failed. Query it only for a
+     * fresh script: a stale script may refer to superseded scripts.
+     *
+     * @param uri
+     */
+    ScriptAnalysis getAnalysis(URI uri);
 
-    List<AnnotatedNode> getDefinitions(URI uri);
+    /**
+     * Get the includes of a script.
+     *
+     * @param uri
+     */
+    List<Decl.Include> getIncludes(URI uri);
 
-    List<WorkflowNode> getWorkflowNodes();
+    /**
+     * Get the declarations of a given type in every script.
+     *
+     * @param type
+     */
+    <T extends Decl> List<Located<T>> getDeclarations(Class<T> type);
 
-    List<WorkflowNode> getWorkflowNodes(URI uri);
-
-    List<ProcessNode> getProcessNodes();
-
-    List<ProcessNode> getProcessNodes(URI uri);
-
-    List<FunctionNode> getFunctionNodes();
-
-    List<FunctionNode> getFunctionNodes(URI uri);
-
-    List<ClassNode> getTypeNodes();
-
-    List<ClassNode> getTypeNodes(URI uri);
+    /**
+     * Get the declarations of a given type in a script.
+     *
+     * @param uri
+     * @param type
+     */
+    <T extends Decl> List<T> getDeclarations(URI uri, Class<T> type);
 
 }

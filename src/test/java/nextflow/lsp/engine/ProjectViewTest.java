@@ -15,17 +15,22 @@
  */
 package nextflow.lsp.engine;
 
+
 import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.ScriptFile;
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
+import nextflow.lsp.ast.EntryDiagnostic;
+import nextflow.lsp.ast.Located;
 import nextflow.lsp.ast.ProjectView;
 import nextflow.lsp.ast.ScriptView;
-import nextflow.script.ast.ProcessNode;
-import org.codehaus.groovy.ast.ASTNode;
+import org.eclipse.lsp4j.Position;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -44,7 +49,7 @@ class ProjectViewTest {
         include { HELLO } from './mod.nf'
 
         workflow {
-            HELLO()
+            HELLO() // say hello
         }
         """;
 
@@ -70,35 +75,63 @@ class ProjectViewTest {
             assertThat(scripts.getUris()).containsExactly(mainUri, modUri);
             assertThat(scripts.getProjectDir()).isEqualTo(TestWorkspace.root());
             assertThat(scripts.hasAST(mainUri)).as("has AST of %s", mainUri).isTrue();
-            assertThat(scripts.getScriptNode(server.path("unknown.nf").toUri())).isNull();
-            assertThat(scripts.getIncludeNodes(server.path("unknown.nf").toUri())).isEmpty();
-            var process = scripts.getProcessNodes(modUri).get(0);
-            assertThat(scripts.getURI(process)).isEqualTo(modUri);
-            assertThat(scripts.getDefinitions()).hasAtLeastOneElementOfType(ProcessNode.class);
-            // the config view doesn't own script nodes
-            assertThat(project.configView().getURI(process)).isNull();
+            assertThat(scripts.getScriptFile(server.path("unknown.nf").toUri())).isNull();
+            assertThat(scripts.getIncludes(server.path("unknown.nf").toUri())).isEmpty();
+            assertThat(scripts.getIncludes(mainUri)).hasSize(1);
+            var process = scripts.getDeclarations(modUri, Decl.Process.class).get(0);
+            assertThat(scripts.getDeclarations(Decl.Process.class)).containsExactly(new Located<>(modUri, process));
+            assertThat(scripts.getResolution(mainUri)).isNotNull();
+            assertThat(scripts.getAnalysis(mainUri)).isNotNull();
+            // the config view doesn't have scripts
+            assertThat(project.configView().getRoot(modUri)).isNull();
             assertThat(project.configView().getUris()).containsExactly(server.path("nextflow.config").toUri());
             return null;
         });
     }
 
     @Test
-    void iterateEveryNode() {
+    void findTheNodesAtAPosition() {
         var server = TestServer.start();
         server.write("main.nf", MAIN);
         server.write("mod.nf", MOD);
         server.settle();
+        var uri = server.path("main.nf").toUri();
         server.call(Need.FILE, "main.nf", null, (context) -> {
             var scripts = context.project().scriptView();
-            var nodes = scripts.getNodes();
-            var expected = 0;
-            for( var uri : scripts.getUris() )
-                expected += scripts.getNodes(uri).size();
-            var iterated = new ArrayList<ASTNode>();
-            nodes.forEach(iterated::add);
-            assertThat(nodes).hasSize(expected);
-            assertThat(iterated).hasSize(expected);
-            assertThat(iterated).allMatch(n -> scripts.getURI(n) != null);
+            var nodes = scripts.getNodesAtPosition(uri, new Position(3, 4));
+            assertThat(nodes.get(0)).isInstanceOf(Expr.Call.class);
+            assertThat(nodes.get(nodes.size() - 1)).isInstanceOf(ScriptFile.class);
+            for( int i = 0; i + 1 < nodes.size(); i++ )
+                assertThat(scripts.getParent(uri, nodes.get(i))).isSameAs(nodes.get(i + 1));
+            // a node contains the position at its end
+            assertThat(scripts.getNodeAtPosition(uri, new Position(3, 9))).isSameAs(nodes.get(0));
+            assertThat(scripts.isCommentPosition(uri, new Position(3, 4))).as("comment at the call").isFalse();
+            assertThat(scripts.isCommentPosition(uri, new Position(3, 16))).as("comment after the call").isTrue();
+            return null;
+        });
+    }
+
+    @Test
+    void resolveNamesOfScriptWithSyntaxErrors() {
+        var server = TestServer.start();
+        server.write("mod.nf", MOD);
+        server.open("main.nf", """
+            include { HELLO } from './mod.nf'
+
+            workflow {
+                HELLO(
+            }
+            """);
+        server.settle();
+        var uri = server.path("main.nf").toUri();
+        server.call(Need.FILE, "main.nf", null, (context) -> {
+            var scripts = context.project().scriptView();
+            assertThat(scripts.hasSyntaxErrors(uri)).as("has syntax errors").isTrue();
+            assertThat(scripts.getDiagnostics(uri)).allMatch(EntryDiagnostic::syntax);
+            assertThat(scripts.getTyping(uri)).isNull();
+            var call = scripts.getNodeAtPosition(uri, new Position(3, 4));
+            assertThat(call).isInstanceOf(Expr.Call.class);
+            assertThat(scripts.getResolution(uri).refs().get(call)).isNotNull();
             return null;
         });
     }
@@ -113,7 +146,7 @@ class ProjectViewTest {
         server.call(Need.FILE, "main.nf", null, (context) -> {
             var scripts = context.project().scriptView();
             assertThat(scripts.hasAST(raw)).as("has AST of %s", raw).isTrue();
-            assertThat(scripts.getProcessNodes(raw)).hasSize(1);
+            assertThat(scripts.getDeclarations(raw, Decl.Process.class)).hasSize(1);
             return null;
         });
     }
@@ -128,7 +161,8 @@ class ProjectViewTest {
             var project = context.project();
             assertThat(project.scripts()).isEmpty();
             var configs = project.configView();
-            assertThat(configs.getConfigNode(uri)).isNotNull();
+            assertThat(configs.getConfigFile(uri)).isNotNull();
+            assertThat(configs.getResolution(uri)).isNotNull();
             assertThat(configs.hasIncludeErrors(uri)).as("has include errors").isTrue();
             assertThat(configs.hasErrors(uri)).as("has errors").isTrue();
             assertThat(configs.hasSyntaxErrors(uri)).as("has syntax errors").isFalse();
@@ -161,7 +195,7 @@ class ProjectViewTest {
         server.settle();
         var view = server.call(Need.FILE, "main.nf", (ScriptView) null, (context) -> context.project().scriptView());
         var project = server.call(Need.FILE, "main.nf", (ProjectView) null, RequestContext::project);
-        for( Runnable access : List.<Runnable>of(view::getUris, view::getNodes, () -> view.getURI(null), project::scriptView, project::configView) )
+        for( Runnable access : List.<Runnable>of(view::getUris, () -> view.getRoot(null), () -> view.getDeclarations(Decl.class), project::scriptView, project::configView) )
             assertThat(thrownOnAnotherThread(access)).isInstanceOf(IllegalStateException.class);
     }
 

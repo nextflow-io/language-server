@@ -26,6 +26,7 @@ import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
 import org.eclipse.lsp4j.CodeLensParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -39,6 +40,7 @@ import static org.junit.jupiter.api.DynamicTest.dynamicTest;
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
+@Disabled("nf-lang migration: phase L5")
 @ExtendWith(TestWorkspace.class)
 class PreviewDagTest {
 

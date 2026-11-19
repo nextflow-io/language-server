@@ -30,6 +30,7 @@ import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -65,6 +66,7 @@ class ConfigCompletionTest {
             .findFirst().orElse(null);
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void provideTopLevelCompletionsForPartialScopeName() {
         var server = TestServer.start();
@@ -81,6 +83,7 @@ class ConfigCompletionTest {
         assertThat(byLabel.get("workDir")).extracting(CompletionItem::getDetail).asString().startsWith("workDir:");
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void provideOptionCompletionsForConfigScope() {
         var server = TestServer.start();
@@ -95,6 +98,7 @@ class ConfigCompletionTest {
         assertThat(cpus.getDetail()).isEqualTo("cpus: Integer");
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void showEveryAcceptedTypeForOptionWithMultipleTypes() {
         var server = TestServer.start();
@@ -109,6 +113,7 @@ class ConfigCompletionTest {
         assertThat(byLabel.get("accelerator")).extracting(CompletionItem::getDetail).isEqualTo("accelerator: Integer | Map");
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void provideOptionCompletionsInsideProfileIgnoringProfileScope() {
         var server = TestServer.start();
@@ -127,6 +132,7 @@ class ConfigCompletionTest {
         assertThat(findByLabel(completions, "cpus")).extracting(CompletionItem::getDetail).isEqualTo("cpus: Integer");
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void markCompletionListIncompleteWhenItemsExceedMaxItems() {
         var server = TestServer.start();

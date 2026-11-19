@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
+import nextflow.lang.format.FormattingOptions;
 import nextflow.lsp.engine.DefaultEngineEnvironment;
 import nextflow.lsp.engine.Engine;
 import nextflow.lsp.engine.EngineEnvironment;
@@ -55,7 +56,6 @@ import nextflow.lsp.services.script.ScriptSymbolProvider;
 import nextflow.lsp.services.script.WorkspacePreviewProvider;
 import nextflow.lsp.util.JsonUtils;
 import nextflow.lsp.util.Logger;
-import nextflow.script.formatter.FormattingOptions;
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyIncomingCallsParams;
 import org.eclipse.lsp4j.CallHierarchyItem;

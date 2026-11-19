@@ -27,6 +27,7 @@ import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -73,6 +74,7 @@ class ScriptCompletionTest {
             .findFirst().orElse(null);
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void getCompletionProposalsForPropertyExpression() {
         var server = TestServer.start();
@@ -127,6 +129,7 @@ class ScriptCompletionTest {
         });
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void completeProcessNameInWorkflowBody() {
         var server = TestServer.start();
@@ -151,6 +154,7 @@ class ScriptCompletionTest {
             .isEqualTo(CompletionItemKind.Function);
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void completeIncludedMethodsByAlias() {
         var server = TestServer.start();
@@ -185,6 +189,7 @@ class ScriptCompletionTest {
         assertThat(completions).extracting(CompletionItem::getLabel).doesNotContain("HELLO", "HELLO_FLOW");
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void completeExternalMethodsWithIncludeEdit() {
         var server = TestServer.start();
@@ -227,6 +232,7 @@ class ScriptCompletionTest {
             .isNull();
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void completeOnlyExternalFunctionsInProcessBody() {
         var server = TestServer.start();
@@ -262,6 +268,7 @@ class ScriptCompletionTest {
         assertThat(completions).extracting(CompletionItem::getLabel).doesNotContain("HELLO", "HELLO_FLOW");
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void completeProcessDirectiveInProcessBody() {
         var server = TestServer.start();

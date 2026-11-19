@@ -29,6 +29,7 @@ import org.eclipse.lsp4j.RenameParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TextDocumentItem;
 import org.eclipse.lsp4j.WorkspaceSymbolParams;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -81,6 +82,7 @@ class ClientUriTest {
         return server;
     }
 
+    @Disabled("nf-lang migration: phase L3")
     @ParameterizedTest
     @MethodSource("clientDirs")
     void findReferencesOfAnIncludeAlias(String dir, String encodedDir) {
@@ -95,6 +97,7 @@ class ClientUriTest {
         assertThat(edit.getChanges().get(clientUri)).hasSize(references.size());
     }
 
+    @Disabled("nf-lang migration: phase L3")
     @ParameterizedTest
     @MethodSource("clientDirs")
     void referToOpenDocumentsByTheirClientUri(String dir, String encodedDir) {

@@ -15,18 +15,8 @@
  */
 package nextflow.lsp.services.config;
 
-import java.net.URI;
-import java.util.List;
-
-import nextflow.config.ast.ConfigAssignNode;
-import nextflow.config.ast.ConfigIncludeNode;
-import nextflow.config.ast.ConfigNode;
-import nextflow.config.ast.ConfigVisitorSupport;
 import nextflow.lsp.ast.ConfigView;
 import nextflow.lsp.services.SemanticTokensProvider;
-import nextflow.lsp.services.SemanticTokensVisitor;
-import nextflow.lsp.util.Logger;
-import org.codehaus.groovy.control.SourceUnit;
 import org.eclipse.lsp4j.SemanticTokens;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 
@@ -36,8 +26,6 @@ import org.eclipse.lsp4j.TextDocumentIdentifier;
  */
 public class ConfigSemanticTokensProvider implements SemanticTokensProvider {
 
-    private static Logger log = Logger.getInstance();
-
     private ConfigView ast;
 
     public ConfigSemanticTokensProvider(ConfigView ast) {
@@ -46,59 +34,8 @@ public class ConfigSemanticTokensProvider implements SemanticTokensProvider {
 
     @Override
     public SemanticTokens semanticTokensFull(TextDocumentIdentifier textDocument) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing semantic tokens");
-            return null;
-        }
-
-        var uri = URI.create(textDocument.getUri());
-        if( !ast.hasAST(uri) )
-            return null;
-
-        var sourceUnit = ast.getSourceUnit(uri);
-        var visitor = new Visitor(sourceUnit);
-        visitor.visit();
-        return visitor.getTokens();
-    }
-
-    private static class Visitor extends ConfigVisitorSupport {
-
-        private SourceUnit sourceUnit;
-
-        private SemanticTokensVisitor tok;
-
-        public Visitor(SourceUnit sourceUnit) {
-            this.sourceUnit = sourceUnit;
-            this.tok = new SemanticTokensVisitor();
-        }
-
-        @Override
-        protected SourceUnit getSourceUnit() {
-            return sourceUnit;
-        }
-
-        public void visit() {
-            var moduleNode = sourceUnit.getAST();
-            if( moduleNode instanceof ConfigNode cn )
-                super.visit(cn);
-        }
-
-        public SemanticTokens getTokens() {
-            return tok.getTokens();
-        }
-
-        // config statements
-
-        @Override
-        public void visitConfigAssign(ConfigAssignNode node) {
-            tok.visit(node.value);
-        }
-
-        @Override
-        public void visitConfigInclude(ConfigIncludeNode node) {
-            tok.visit(node.source);
-        }
-
+        // TODO(nf-lang migration): restored in phase L4
+        return null;
     }
 
 }

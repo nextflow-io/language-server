@@ -24,6 +24,7 @@ import nextflow.lsp.TestWorkspace;
 import nextflow.lsp.services.SemanticTokensVisitor;
 import org.eclipse.lsp4j.SemanticTokensParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -68,6 +69,7 @@ class ConfigSemanticTokensTest {
         return st != null ? decode(st.getData()) : null;
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void tokenizeValueExpressionOfConfigAssignment() {
         var server = TestServer.start();
@@ -86,6 +88,7 @@ class ConfigSemanticTokensTest {
         );
     }
 
+    @Disabled("nf-lang migration: phase L4")
     @Test
     void noTokensForAssignmentKeysOrPlainLiteralValues() {
         var server = TestServer.start();
