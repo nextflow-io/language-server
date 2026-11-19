@@ -63,9 +63,8 @@ class ConfigFormattingTest {
                 Golden.check(Golden.sibling(input, ".formatted"), formatted);
 
                 server.changeVerbatim("nextflow.config", formatted);
-                var reformatted = formatting(server, uri, options);
-                if( !reformatted.isEmpty() )
-                    assertThat(reformatted.get(0).getNewText()).isEqualTo(formatted);
+                // formatted text is left unchanged, with no edit
+                assertThat(formatting(server, uri, options)).isEmpty();
             } finally {
                 server.close("nextflow.config");
             }
