@@ -1,0 +1,39 @@
+flowchart TB
+  subgraph ALIGN_ALL
+    subgraph take
+      v1["flag"]
+      v0["samples"]
+    end
+    v2([ALIGN])
+    click v2 href "main.nf" _blank
+    v6([COUNT])
+    click v6 href "main.nf" _blank
+    subgraph emit
+      v5["other"]
+      v7["counts"]
+      v8["bams"]
+    end
+    v0 --> v2
+    v0 --> v5
+    v1 --> v5
+    v2 --> v5
+    v2 --> v6
+    v6 --> v7
+    v2 --> v8
+  end
+
+flowchart TB
+  subgraph " "
+    subgraph params
+      v0["input"]
+      v2["flag"]
+    end
+    v3([ALIGN_ALL])
+    click v3 href "main.nf" _blank
+    subgraph publish
+      v6["total"]
+    end
+    v0 --> v3
+    v2 --> v3
+    v3 --> v6
+  end

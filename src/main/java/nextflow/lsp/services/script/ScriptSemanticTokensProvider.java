@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2025, Seqera Labs
+ * Copyright 2024-2026, Seqera Labs
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,33 +17,23 @@ package nextflow.lsp.services.script;
 
 import java.net.URI;
 import java.util.List;
+import java.util.function.Predicate;
 
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Node;
+import nextflow.lang.ast.Param;
+import nextflow.lang.ast.Section;
+import nextflow.lang.ast.Stmt;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.resolve.Symbol;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.SemanticTokensProvider;
 import nextflow.lsp.services.SemanticTokensVisitor;
 import nextflow.lsp.util.Logger;
-import nextflow.script.ast.AssignmentExpression;
-import nextflow.script.ast.FeatureFlagNode;
-import nextflow.script.ast.FunctionNode;
-import nextflow.script.ast.IncludeNode;
-import nextflow.script.ast.OutputNode;
-import nextflow.script.ast.ParamBlockNode;
-import nextflow.script.ast.ProcessNodeV1;
-import nextflow.script.ast.ProcessNodeV2;
-import nextflow.script.ast.ScriptNode;
-import nextflow.script.ast.ScriptVisitorSupport;
-import nextflow.script.ast.WorkflowNode;
-import org.codehaus.groovy.ast.ClassNode;
-import org.codehaus.groovy.ast.expr.VariableExpression;
-import org.codehaus.groovy.ast.stmt.BlockStatement;
-import org.codehaus.groovy.ast.stmt.ExpressionStatement;
-import org.codehaus.groovy.ast.stmt.Statement;
-import org.codehaus.groovy.control.SourceUnit;
 import org.eclipse.lsp4j.SemanticTokens;
 import org.eclipse.lsp4j.SemanticTokenTypes;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
-
-import static nextflow.script.ast.ASTUtils.*;
 
 /**
  *
@@ -70,144 +60,181 @@ public class ScriptSemanticTokensProvider implements SemanticTokensProvider {
         if( !ast.hasAST(uri) )
             return null;
 
-        var sourceUnit = ast.getSourceUnit(uri);
-        var visitor = new Visitor(sourceUnit);
-        visitor.visit();
-        return visitor.getTokens();
+        var resolution = ast.getResolution(uri);
+        var visitor = new Visitor(new SemanticTokensVisitor(ast.getSource(uri), resolution, hasTarget(uri), false), resolution);
+        for( var decl : ast.getScriptFile(uri).decls() )
+            visitor.visitDecl(decl);
+        return visitor.tok.getTokens();
     }
 
-    private static class Visitor extends ScriptVisitorSupport {
+    /**
+     * Get whether a call has a method target, in a typed script without
+     * errors, or null otherwise.
+     */
+    private Predicate<Node> hasTarget(URI uri) {
+        var module = ast.getModule(uri);
+        var analysis = ast.getAnalysis(uri);
+        if( ast.getTyping(uri) == null || analysis == null )
+            return null;
+        return (node) -> {
+            try {
+                return analysis.methodTarget(module, node) != null;
+            }
+            catch( RuntimeException e ) {
+                return false;
+            }
+        };
+    }
 
-        private SourceUnit sourceUnit;
+    private static class Visitor {
 
-        private SemanticTokensVisitor tok;
+        private final SemanticTokensVisitor tok;
 
-        public Visitor(SourceUnit sourceUnit) {
-            this.sourceUnit = sourceUnit;
-            this.tok = new SemanticTokensVisitor();
+        private final Resolution resolution;
+
+        Visitor(SemanticTokensVisitor tok, Resolution resolution) {
+            this.tok = tok;
+            this.resolution = resolution;
         }
 
-        @Override
-        protected SourceUnit getSourceUnit() {
-            return sourceUnit;
+        void visitDecl(Decl node) {
+            // TODO(java21): pattern switch
+            if( node instanceof Decl.FeatureFlag ff )
+                tok.visit(ff.value());
+            else if( node instanceof Decl.Include include )
+                visitInclude(include);
+            else if( node instanceof Decl.Params params )
+                tok.visitParams(params.params());
+            else if( node instanceof Decl.Function fn ) {
+                tok.visitParams(fn.params());
+                tok.visit(fn.body());
+            }
+            else if( node instanceof Decl.Process process ) {
+                process.directives().forEach(tok::visit);
+                visitInputs(process.input());
+                tok.visit(process.stage());
+                visitOutputs(process.output());
+                tok.visit(process.topic());
+                tok.visit(process.when());
+                tok.visit(process.body());
+                tok.visit(process.stub());
+            }
+            else if( node instanceof Decl.Agent agent ) {
+                agent.directives().forEach(tok::visit);
+                visitInputs(agent.input());
+                visitOutputs(agent.output());
+                tok.visit(agent.prompt());
+            }
+            else if( node instanceof Decl.Workflow workflow ) {
+                if( workflow.take() != null )
+                    tok.visitParams(workflow.take().params());
+                tok.visit(workflow.main());
+                visitEmits(workflow.emit());
+            }
+            else if( node instanceof Decl.UnnamedWorkflow workflow ) {
+                tok.visit(workflow.main());
+                visitPublish(workflow.publish());
+                tok.visit(workflow.onComplete());
+                tok.visit(workflow.onError());
+            }
+            else if( node instanceof Decl.Snippet snippet )
+                tok.visit(snippet.body());
+            else if( node instanceof Decl.EnumType et ) {
+                for( var constant : et.constants() )
+                    tok.append(constant.name(), SemanticTokenTypes.EnumMember);
+            }
+            else if( node instanceof Decl.Output output ) {
+                for( var wo : output.outputs() )
+                    visitOutputTarget(wo);
+            }
         }
 
-        public void visit() {
-            var moduleNode = sourceUnit.getAST();
-            if( moduleNode instanceof ScriptNode sn )
-                visit(sn);
-        }
-
-        public SemanticTokens getTokens() {
-            return tok.getTokens();
-        }
-
-        @Override
-        public void visitFeatureFlag(FeatureFlagNode node) {
-            tok.visit(node.value);
-        }
-
-        @Override
-        public void visitInclude(IncludeNode node) {
-            for( var entry : node.entries ) {
-                var type = entry.getTarget() instanceof ClassNode
+        private void visitInclude(Decl.Include node) {
+            for( var entry : node.names() ) {
+                var type = resolution != null && resolution.refs().get(entry) instanceof Symbol.TopLevel tl && tl.isType()
                     ? SemanticTokenTypes.Type
                     : SemanticTokenTypes.Function;
-                tok.append(entry.getNodeMetaData("_START_NAME"), entry.name, type);
-                if( entry.alias != null )
-                    tok.append(entry.getNodeMetaData("_START_ALIAS"), entry.alias, type);
+                tok.append(entry.name(), type);
+                tok.append(entry.alias(), type);
             }
         }
 
-        @Override
-        public void visitParams(ParamBlockNode node) {
-            tok.visitParameters(node.declarations);
-        }
-
-        @Override
-        public void visitWorkflow(WorkflowNode node) {
-            tok.visitParameters(node.getParameters());
-
-            tok.visit(node.main);
-
-            if( node.emits instanceof BlockStatement block )
-                visitWorkflowEmits(block.getStatements());
-
-            tok.visit(node.publishers);
-            tok.visit(node.onComplete);
-            tok.visit(node.onError);
-        }
-
-        protected void visitWorkflowEmits(List<Statement> emits) {
-            for( var stmt : emits ) {
-                var es = (ExpressionStatement)stmt;
-                var emit = es.getExpression();
-                if( emit instanceof AssignmentExpression assign ) {
-                    var ve = (VariableExpression)assign.getLeftExpression();
-                    tok.append(ve, ve.getName().length(), SemanticTokenTypes.Parameter);
-                    tok.visit(assign.getRightExpression());
+        private void visitInputs(Section.Inputs node) {
+            if( node instanceof Section.Input input ) {
+                for( var decl : input.inputs() ) {
+                    if( decl instanceof Param p )
+                        tok.visitParams(List.of(p));
+                    else if( decl instanceof Section.Destructure d )
+                        tok.visitParams(d.fields());
                 }
-                else if( emit instanceof VariableExpression ve ) {
-                    if( emits.size() == 1 )
-                        tok.visit(emit);
-                    else
-                        tok.append(ve, ve.getName().length(), SemanticTokenTypes.Parameter);
-                }
-                else {
-                    tok.visit(stmt);
-                }
+            }
+            else {
+                tok.visit(node);
             }
         }
 
-        @Override
-        public void visitProcessV2(ProcessNodeV2 node) {
-            tok.visitParameters(asFlatParams(node.inputs));
-            tok.visit(node.directives);
-            tok.visit(node.stagers);
-            tok.visit(node.outputs);
-            tok.visit(node.topics);
-            tok.visit(node.when);
-            tok.visit(node.exec);
-            tok.visit(node.stub);
+        private void visitOutputs(Section.Output node) {
+            if( node instanceof Section.OutputNamed outputs ) {
+                for( var output : outputs.outputs() ) {
+                    tok.append(output.name(), SemanticTokenTypes.Variable);
+                    if( !isBare(output) )
+                        tok.visit(output.value());
+                }
+            }
+            else {
+                tok.visit(node);
+            }
         }
 
-        @Override
-        public void visitProcessV1(ProcessNodeV1 node) {
-            tok.visit(node.directives);
-            tok.visit(node.inputs);
-            tok.visit(node.outputs);
-            tok.visit(node.when);
-            tok.visit(node.exec);
-            tok.visit(node.stub);
+        /**
+         * A single emit of a variable is the variable, an emit among
+         * several is a parameter.
+         */
+        private void visitEmits(Section.Emit node) {
+            if( !(node instanceof Section.EmitNamed emits) ) {
+                tok.visit(node);
+                return;
+            }
+            var outputs = emits.outputs();
+            for( var output : outputs ) {
+                if( isBare(output) && outputs.size() == 1 ) {
+                    tok.visit(output.value());
+                    continue;
+                }
+                tok.append(output.name(), SemanticTokenTypes.Parameter);
+                if( !isBare(output) )
+                    tok.visit(output.value());
+            }
         }
 
-        @Override
-        public void visitFunction(FunctionNode node) {
-            tok.visitParameters(node.getParameters());
-            tok.visit(node.getCode());
+        private void visitPublish(Section.Publish node) {
+            if( node == null )
+                return;
+            for( var output : node.outputs() ) {
+                tok.append(output.name(), SemanticTokenTypes.Variable);
+                tok.visit(output.value());
+            }
         }
 
-        @Override
-        public void visitEnum(ClassNode node) {
-            for( var fn : node.getFields() )
-                tok.append(fn, SemanticTokenTypes.EnumMember);
+        /**
+         * Check whether an output is a variable by itself, without a
+         * name of its own.
+         */
+        private static boolean isBare(Param param) {
+            return param.value() == null || param.value().span().equals(param.name().span());
         }
 
-        @Override
-        public void visitOutput(OutputNode node) {
-            tok.append(node, node.getName().length(), SemanticTokenTypes.Parameter);
-            visitOutputBody(node.body);
-        }
-
-        protected void visitOutputBody(Statement body) {
-            asBlockStatements(body).forEach((stmt) -> {
-                var call = asMethodCallX(stmt);
-                if( call == null )
-                    return;
-
-                tok.append(call.getMethod(), SemanticTokenTypes.Function);
-                tok.visit(call.getArguments());
-            });
+        private void visitOutputTarget(Decl.WorkflowOutput node) {
+            tok.append(node.name(), SemanticTokenTypes.Parameter);
+            if( node.body() == null )
+                return;
+            for( var stmt : node.body().stmts() ) {
+                if( !(stmt instanceof Stmt.ExprStmt es) || !(es.expr() instanceof Expr.Call call) || call.receiver() != null )
+                    continue;
+                tok.append(call.name(), SemanticTokenTypes.Function);
+                call.args().forEach(tok::visit);
+                tok.visit(call.trailing());
+            }
         }
 
     }

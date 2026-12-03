@@ -20,20 +20,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
-import nextflow.config.ast.ConfigApplyBlockNode;
-import nextflow.config.ast.ConfigAssignNode;
-import nextflow.config.ast.ConfigBlockNode;
 import nextflow.config.spec.SpecNode;
-import nextflow.lsp.ast.ASTNodeStringUtils;
+import nextflow.lang.ast.ConfigStmt;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Name;
+import nextflow.lang.ast.Node;
+import nextflow.lang.types.Stdlib;
 import nextflow.lsp.ast.ConfigView;
-import nextflow.lsp.ast.LanguageServerASTUtils;
+import nextflow.lsp.ast.Definitions;
+import nextflow.lsp.ast.Labels;
 import nextflow.lsp.services.HoverProvider;
+import nextflow.lsp.util.LanguageServerUtils;
 import nextflow.lsp.util.Logger;
-import nextflow.script.dsl.Types;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.stmt.Statement;
-import org.codehaus.groovy.runtime.DefaultGroovyMethods;
-import org.codehaus.groovy.runtime.StringGroovyMethods;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.MarkupContent;
 import org.eclipse.lsp4j.MarkupKind;
@@ -48,8 +46,6 @@ import org.eclipse.lsp4j.TextDocumentIdentifier;
  */
 public class ConfigHoverProvider implements HoverProvider {
 
-    private static Logger log = Logger.getInstance();
-
     private ConfigView ast;
 
     public ConfigHoverProvider(ConfigView ast) {
@@ -58,11 +54,6 @@ public class ConfigHoverProvider implements HoverProvider {
 
     @Override
     public Hover hover(TextDocumentIdentifier textDocument, Position position) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing hover hint");
-            return null;
-        }
-
         var uri = URI.create(textDocument.getUri());
         var nodeStack = ast.getNodesAtPosition(uri, position);
         if( nodeStack.isEmpty() )
@@ -70,20 +61,27 @@ public class ConfigHoverProvider implements HoverProvider {
 
         var builder = new StringBuilder();
 
-        var content = getHoverContent(nodeStack, ast.getConfigNode(uri).getSpec());
+        var spec = ast.getSpec(uri);
+        var content = getHoverContent(uri, nodeStack, spec != null ? spec : SpecNode.ROOT);
         if( content != null ) {
             builder.append(content);
             builder.append('\n');
         }
 
         if( Logger.isDebugEnabled() ) {
+            var source = ast.getSource(uri);
             builder.append("\n\n---\n\n");
             builder.append("```\n");
             for( int i = 0; i < nodeStack.size(); i++ ) {
                 var node = nodeStack.get(nodeStack.size() - 1 - i);
+                var range = LanguageServerUtils.toRange(source, node.span());
                 builder.append("  ".repeat(i));
                 builder.append(node.getClass().getSimpleName());
-                builder.append(String.format("(%d:%d-%d:%d)", node.getLineNumber(), node.getColumnNumber(), node.getLastLineNumber(), node.getLastColumnNumber() - 1));
+                if( range != null ) {
+                    builder.append(String.format("(%d:%d-%d:%d)",
+                        range.getStart().getLine() + 1, range.getStart().getCharacter() + 1,
+                        range.getEnd().getLine() + 1, range.getEnd().getCharacter()));
+                }
                 builder.append('\n');
             }
             builder.append("\n```");
@@ -95,20 +93,24 @@ public class ConfigHoverProvider implements HoverProvider {
         return new Hover(new MarkupContent(MarkupKind.MARKDOWN, value));
     }
 
-    protected String getHoverContent(List<ASTNode> nodeStack, SpecNode.Scope spec) {
+    private String getHoverContent(URI uri, List<Node> nodeStack, SpecNode.Scope spec) {
+        // a literal value shows the option that it is assigned to
+        if( nodeStack.size() > 1 && isLiteral(nodeStack.get(0)) && nodeStack.get(1) instanceof ConfigStmt.Assign )
+            nodeStack = nodeStack.subList(1, nodeStack.size());
         var offsetNode = nodeStack.get(0);
-        if( offsetNode instanceof ConfigAssignNode assign ) {
+        if( offsetNode instanceof ConfigStmt.Assign assign ) {
             var names = getCurrentScope(nodeStack);
-            names.addAll(assign.names);
+            for( var name : assign.path() )
+                names.add(name.text());
 
             var fqName = String.join(".", names);
             var option = spec.getOption(names);
             if( option != null ) {
-                var description = StringGroovyMethods.stripIndent(option.description(), true).trim();
+                var description = Labels.description(option.description());
                 var builder = new StringBuilder();
                 builder.append(String.format("`%s (%s)`", fqName, typeNames(option)));
                 builder.append("\n\n");
-                builder.append(description);
+                builder.append(description != null ? description : "");
                 return builder.toString();
             }
             else if( Logger.isDebugEnabled() ) {
@@ -116,50 +118,67 @@ public class ConfigHoverProvider implements HoverProvider {
             }
         }
 
-        if( offsetNode instanceof ConfigApplyBlockNode || offsetNode instanceof ConfigBlockNode ) {
+        if( offsetNode instanceof ConfigStmt.Scope || offsetNode instanceof ConfigStmt.Plugins || offsetNode instanceof ConfigStmt.Selector ) {
             var names = getCurrentScope(nodeStack);
             if( names.isEmpty() )
                 return null;
 
             var scope = spec.getChild(names);
             if( scope != null ) {
-                return StringGroovyMethods.stripIndent(scope.description(), true).trim();
+                return Labels.description(scope.description());
             }
             else if( Logger.isDebugEnabled() ) {
                 return "`" + String.join(".", names) + "`";
             }
         }
 
-        var defNode = LanguageServerASTUtils.getDefinition(offsetNode);
-        if( defNode != null ) {
+        var definition = Definitions.of(ast, uri, offsetNode);
+        if( definition != null ) {
             var builder = new StringBuilder();
 
-            var label = ASTNodeStringUtils.getLabel(defNode);
+            var label = Labels.label(definition, null);
             if( label != null ) {
                 builder.append("```nextflow\n");
                 builder.append(label);
                 builder.append("\n```");
             }
 
-            var documentation = ASTNodeStringUtils.getDocumentation(defNode);
+            var documentation = Labels.documentation(definition, null);
             if( documentation != null ) {
                 builder.append("\n\n---\n\n");
                 builder.append(documentation);
             }
 
-            return builder.toString();
+            return builder.length() > 0 ? builder.toString() : null;
         }
 
         return null;
     }
 
-    protected List<String> getCurrentScope(List<ASTNode> nodeStack) {
+    private static boolean isLiteral(Node node) {
+        return node instanceof Expr.StrLit || node instanceof Expr.InterpStr
+            || node instanceof Expr.IntLit || node instanceof Expr.FloatLit
+            || node instanceof Expr.BoolLit || node instanceof Expr.NullLit;
+    }
+
+    /**
+     * Get the names of the config scopes that enclose a node, outermost
+     * first. Selectors are not scopes, and the scopes of a profile are
+     * those of the config.
+     *
+     * @param nodeStack
+     */
+    private static List<String> getCurrentScope(List<Node> nodeStack) {
         var names = new ArrayList<String>();
-        for( var node : DefaultGroovyMethods.asReversed(nodeStack) ) {
-            if( node instanceof ConfigApplyBlockNode block )
-                names.add(block.name);
-            if( node instanceof ConfigBlockNode block && block.kind == null )
-                names.add(block.name);
+        for( int i = nodeStack.size() - 1; i >= 0; i-- ) {
+            var node = nodeStack.get(i);
+            Name name = null;
+            if( node instanceof ConfigStmt.Scope scope )
+                name = scope.name();
+            else if( node instanceof ConfigStmt.Plugins plugins )
+                name = plugins.name();
+            if( name != null )
+                names.add(name.text());
         }
         if( names.size() >= 2 && "profiles".equals(names.get(0)) ) {
             names.remove(0);
@@ -170,7 +189,7 @@ public class ConfigHoverProvider implements HoverProvider {
 
     private static String typeNames(SpecNode.Option option) {
         return option.types().stream()
-            .map(type -> Types.getName(type))
+            .map(type -> Stdlib.displayName(type))
             .distinct()
             .sorted()
             .collect(Collectors.joining(" | "));

@@ -15,223 +15,102 @@
  */
 package nextflow.lsp.services.script;
 
-import java.io.IOException;
-import java.lang.reflect.Modifier;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.stream.Stream;
 
-import groovy.json.JsonSlurper;
-import nextflow.script.ast.ASTNodeMarker;
-import nextflow.script.ast.ScriptNode;
-import nextflow.script.ast.ScriptVisitorSupport;
-import nextflow.script.ast.WorkflowNode;
-import nextflow.script.control.PhaseAware;
-import nextflow.script.control.Phases;
-import nextflow.script.dsl.Description;
-import nextflow.script.types.ParamsMap;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.AnnotationNode;
-import org.codehaus.groovy.ast.ClassHelper;
-import org.codehaus.groovy.ast.ClassNode;
-import org.codehaus.groovy.ast.FieldNode;
-import org.codehaus.groovy.ast.expr.ConstantExpression;
-import org.codehaus.groovy.ast.expr.PropertyExpression;
-import org.codehaus.groovy.ast.expr.VariableExpression;
-import org.codehaus.groovy.control.SourceUnit;
-import org.codehaus.groovy.control.messages.SyntaxErrorMessage;
-import org.codehaus.groovy.syntax.SyntaxException;
-
-import static nextflow.script.ast.ASTUtils.*;
-import static org.codehaus.groovy.ast.tools.GeneralUtils.*;
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Nodes;
+import nextflow.lang.diag.Severity;
+import nextflow.lang.resolve.Module;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.resolve.Symbol;
+import nextflow.lsp.ast.EntryDiagnostic;
+import nextflow.lsp.spec.ParameterSchema;
 
 /**
  * Validate params based on the JSON schema.
  *
+ * The schema applies to the entry workflow of a script without a
+ * params block. Its params are also declared to the nf-lang
+ * analysis (`ScriptAnalysis.declareParams`), so that typed scripts
+ * check their types.
+ *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
-public class ParameterSchemaVisitor extends ScriptVisitorSupport {
+public class ParameterSchemaVisitor {
 
-    private SourceUnit sourceUnit;
+    private final Module module;
 
-    private ClassNode paramsType;
+    private final Resolution resolution;
 
-    public ParameterSchemaVisitor(SourceUnit sourceUnit) {
-        this.sourceUnit = sourceUnit;
+    private final ParameterSchema schema;
+
+    /**
+     * @param module
+     * @param resolution
+     * @param schema the parameter schema next to the script, or null
+     */
+    public ParameterSchemaVisitor(Module module, Resolution resolution, ParameterSchema schema) {
+        this.module = module;
+        this.resolution = resolution;
+        this.schema = schema;
     }
 
-    @Override
-    protected SourceUnit getSourceUnit() {
-        return sourceUnit;
-    }
-
-    public void visit() {
-        var moduleNode = sourceUnit.getAST();
-        if( !(moduleNode instanceof ScriptNode sn) )
-            return;
-        if( sn.getEntry() != null && sn.getParams() == null ) {
-            this.paramsType = declareParamsFromSchema(sn.getEntry());
-            visitWorkflow(sn.getEntry());
+    /**
+     * Get the entry workflow of a script to which a parameter schema
+     * applies, or null if it has none or if it has a params block.
+     *
+     * @param module
+     */
+    public static Decl entryWorkflow(Module module) {
+        Decl entry = null;
+        Decl.Snippet snippet = null;
+        var hasDeclarations = false;
+        for( var decl : module.root().decls() ) {
+            if( decl instanceof Decl.Params )
+                return null;
+            if( decl instanceof Decl.UnnamedWorkflow )
+                entry = decl;
+            if( decl instanceof Decl.Snippet s )
+                snippet = s;
+            else if( !(decl instanceof Decl.Error) )
+                hasDeclarations = true;
         }
+        if( entry == null && snippet != null && !hasDeclarations )
+            entry = snippet;
+        return entry;
     }
 
-    private ClassNode declareParamsFromSchema(WorkflowNode entry) {
-        try {
-            return declareParamsFromSchema0();
-        }
-        catch( Exception e ) {
-            System.err.println("Failed to parse parameter schema (nextflow_schema.json): " + e.toString());
-            addError("Failed to parse parameter schema -- check nextflow_schema.json for possible errors", entry);
-            return null;
-        }
-    }
-
-    private ClassNode declareParamsFromSchema0() {
-        // load parameter schema
-        var uri = sourceUnit.getSource().getURI();
-        var schemaPath = Path.of(uri).getParent().resolve("nextflow_schema.json");
-        if( !Files.exists(schemaPath) )
-            return null;
-        var schemaJson = getParameterSchema(schemaPath);
-
-        var schema = asMap(schemaJson).orElse(Collections.emptyMap());
-        var defs = Optional.of(schema)
-            .flatMap(json ->
-                json.containsKey("$defs")
-                    ? asMap(json.get("$defs")) :
-                json.containsKey("defs")
-                    ? asMap(json.get("defs")) :
-                json.containsKey("definitions")
-                    ? asMap(json.get("definitions"))
-                    : Optional.empty()
-            )
-            .orElse(Collections.emptyMap());
-
-        var entries = (List<Map.Entry>) Stream.concat(Stream.of(schema), defs.values().stream())
-            .flatMap(defn ->
-                defn instanceof Map map
-                    ? Stream.of(map.get("properties"))
-                    : Stream.empty()
-            )
-            .flatMap(props ->
-                props instanceof Map map
-                    ? map.entrySet().stream()
-                    : Stream.empty()
-            )
-            .toList();
-
-        if( entries.isEmpty() )
-            return null;
-
-        // create synthetic params type
-        var cn = new ClassNode(ParamsMap.class);
-
-        for( var entry : entries ) {
-            var name = (String) entry.getKey();
-            var attrs = asMap(entry.getValue()).orElse(null);
-            if( attrs == null )
-                continue;
-            var type = getTypeClassFromString(asString(attrs.get("type")));
-            var defaultValue = attrs.get("default");
-            var description = asString(attrs.get("description"));
-            var fn = new FieldNode(name, Modifier.PUBLIC, type, cn, null);
-            fn.setHasNoRealSourcePosition(true);
-            fn.setDeclaringClass(cn);
-            fn.setSynthetic(true);
-            if( defaultValue != null ) {
-                var ce = constX(defaultValue);
-                if( defaultValue instanceof String )
-                    ce.putNodeMetaData(ASTNodeMarker.VERBATIM_TEXT, "'" + defaultValue + "'");
-                fn.setInitialValueExpression(ce);
+    /**
+     * Check the params of the entry workflow and return the errors.
+     */
+    public List<EntryDiagnostic> visit() {
+        if( schema == null )
+            return List.of();
+        var entry = entryWorkflow(module);
+        if( entry == null )
+            return List.of();
+        if( schema.isInvalid() )
+            return List.of(EntryDiagnostic.of(Severity.ERROR, "Failed to parse parameter schema -- check nextflow_schema.json for possible errors", entry.span()));
+        if( schema.params().isEmpty() )
+            return List.of();
+        var result = new ArrayList<EntryDiagnostic>();
+        Nodes.walk(entry, (node) -> {
+            if( node instanceof Expr.Property p && isParams(p.receiver()) && !p.name().isMissing() ) {
+                var property = p.name().text();
+                if( !schema.params().containsKey(property) )
+                    result.add(EntryDiagnostic.of(Severity.ERROR, "Unrecognized parameter `" + property + "`", p.span()));
             }
-            if( description != null ) {
-                var an = new AnnotationNode(ClassHelper.makeCached(Description.class));
-                an.addMember("value", new ConstantExpression(description));
-                fn.addAnnotation(an);
-            }
-            cn.addField(fn);
-        }
-
-        return cn;
+            return true;
+        });
+        return result;
     }
 
-    private Object getParameterSchema(Path schemaPath) {
-        try {
-            return new JsonSlurper().parse(schemaPath);
-        }
-        catch( IOException e ) {
-            System.err.println("Failed to read parameter schema: " + e.toString());
-            return null;
-        }
-    }
-
-    private static Optional<Map> asMap(Object value) {
-        return value instanceof Map m
-            ? Optional.of(m)
-            : Optional.empty();
-    }
-
-    private static String asString(Object value) {
-        return value instanceof String s ? s : null;
-    }
-
-    private ClassNode getTypeClassFromString(String type) {
-        if( "boolean".equals(type) )
-            return ClassHelper.Boolean_TYPE;
-        if( "integer".equals(type) )
-            return ClassHelper.Integer_TYPE;
-        if( "number".equals(type) )
-            return ClassHelper.Float_TYPE;
-        if( "string".equals(type) )
-            return ClassHelper.STRING_TYPE;
-        return ClassHelper.dynamicType();
-    }
-
-    @Override
-    public void visitPropertyExpression(PropertyExpression node) {
-        super.visitPropertyExpression(node);
-
-        // validate parameter against schema if applicable
-        // NOTE: should be incorporated into type-checking visitor
-        if( paramsType == null )
-            return;
-        if( !(node.getObjectExpression() instanceof VariableExpression ve) )
-            return;
-        if( !"params".equals(ve.getName()) )
-            return;
-        var property = node.getPropertyAsString();
-        if( paramsType.getDeclaredField(property) == null ) {
-            addError("Unrecognized parameter `" + property + "`", node);
-            return;
-        }
-        var mn = asMethodVariable(ve.getAccessedVariable());
-        if( mn != null )
-            mn.setReturnType(paramsType);
-    }
-
-    // helpers
-
-    @Override
-    public void addError(String message, ASTNode node) {
-        var cause = new ParameterSchemaError(message, node);
-        var errorMessage = new SyntaxErrorMessage(cause, sourceUnit);
-        sourceUnit.getErrorCollector().addErrorAndContinue(errorMessage);
-    }
-
-    private class ParameterSchemaError extends SyntaxException implements PhaseAware {
-
-        public ParameterSchemaError(String message, ASTNode node) {
-            super(message, node);
-        }
-
-        @Override
-        public int getPhase() {
-            return Phases.NAME_RESOLUTION;
-        }
+    private boolean isParams(Expr receiver) {
+        return receiver instanceof Expr.Ident ident
+            && "params".equals(ident.name())
+            && !(resolution.refs().get(ident) instanceof Symbol.Local);
     }
 
 }

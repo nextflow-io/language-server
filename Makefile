@@ -1,12 +1,18 @@
-compile:
-	(cd ../nextflow ; ./gradlew :nf-lang:publishToMavenLocal)
-	./gradlew shadowJar
+NF_LANG_DIR ?= ../worktrees/nextflow/handwritten-parser/nextflow
+NF_LANG_REPO = $(abspath $(NF_LANG_DIR))/build/nf-lang-repo
+
+compile: nf-lang
+	./gradlew shadowJar -PnfLangRepo=$(NF_LANG_REPO)
+
+# publish nf-lang from NF_LANG_DIR to its dedicated local repo (not ~/.m2)
+nf-lang:
+	(cd $(NF_LANG_DIR) && ./gradlew :nf-lang:publishToMavenLocal -Dmaven.repo.local=$(NF_LANG_REPO))
 
 test:
 ifndef class
-	./gradlew test
+	./gradlew test -PnfLangRepo=$(NF_LANG_REPO)
 else
-	./gradlew test --tests ${class}
+	./gradlew test -PnfLangRepo=$(NF_LANG_REPO) --tests ${class}
 endif
 
 install:
@@ -16,7 +22,7 @@ endif
 	./gradlew bundle -Pversion=$(VERSION)
 	scripts/install.sh --version $(VERSION)
 
-.PHONY: bundle bundle-all
+.PHONY: nf-lang bundle bundle-all
 bundle:
 	./gradlew bundle
 

@@ -24,13 +24,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeSet;
 
+import nextflow.lang.diag.Severity;
+import nextflow.lang.source.SourceFile;
+import nextflow.lsp.ast.EntryDiagnostic;
 import nextflow.lsp.services.ErrorReportingMode;
 import nextflow.lsp.util.LanguageServerUtils;
-import nextflow.script.control.ParanoidWarning;
-import nextflow.script.control.RelatedInformationAware;
-import nextflow.script.control.SeverityAware;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DiagnosticRelatedInformation;
+import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.eclipse.lsp4j.MessageType;
 import org.eclipse.lsp4j.Position;
@@ -124,7 +125,7 @@ final class DiagnosticsLedger {
     }
 
     /**
-     * Convert the errors and warnings of an entry to diagnostics.
+     * Convert the diagnostics of an entry to LSP diagnostics.
      *
      * @param entry
      * @param mode
@@ -135,51 +136,41 @@ final class DiagnosticsLedger {
             var range = new Range(new Position(0, 0), new Position(0, 0));
             result.add(new Diagnostic(range, INTERNAL_ERROR_MESSAGE, DiagnosticSeverity.Warning, SOURCE));
         }
-        for( var error : entry.errors ) {
-            if( !mode.isRelevant(error) )
+        var source = entry.source();
+        if( source == null )
+            return result;
+        for( var d : entry.diagnostics ) {
+            if( !mode.isRelevant(d.severity()) )
                 continue;
-            var message = error.getOriginalMessage();
-            var range = LanguageServerUtils.errorToRange(error);
+            var range = LanguageServerUtils.toRange(source, d.span());
             if( range == null ) {
-                engine.log(MessageType.Error, entry.uri + ": invalid range for error: " + message);
+                engine.log(MessageType.Error, entry.uri + ": invalid range for diagnostic: " + d.message());
                 continue;
             }
-            var severity = error instanceof SeverityAware sa && sa.isSoftError()
-                ? DiagnosticSeverity.Warning
-                : DiagnosticSeverity.Error;
-            var diagnostic = new Diagnostic(range, message, severity, SOURCE);
-            if( error instanceof RelatedInformationAware ria )
-                diagnostic.setRelatedInformation(relatedInformation(ria, entry.uri));
-            result.add(diagnostic);
-        }
-        for( var warning : entry.warnings ) {
-            if( !mode.isRelevant(warning) )
-                continue;
-            var message = warning.getMessage();
-            var range = LanguageServerUtils.warningToRange(warning);
-            if( range == null ) {
-                engine.log(MessageType.Error, entry.uri + ": invalid range for warning: " + message);
-                continue;
-            }
-            var severity = warning instanceof ParanoidWarning
-                ? DiagnosticSeverity.Information
-                : DiagnosticSeverity.Warning;
-            var diagnostic = new Diagnostic(range, message, severity, SOURCE);
-            if( warning instanceof RelatedInformationAware ria )
-                diagnostic.setRelatedInformation(relatedInformation(ria, entry.uri));
+            var diagnostic = new Diagnostic(range, d.message(), severity(d.severity()), SOURCE);
+            if( !d.related().isEmpty() )
+                diagnostic.setRelatedInformation(relatedInformation(d, entry.uri, source));
             result.add(diagnostic);
         }
         return result;
     }
 
-    private List<DiagnosticRelatedInformation> relatedInformation(RelatedInformationAware ria, URI uri) {
-        var otherNode = ria.getOtherNode();
-        if( otherNode == null )
-            return null;
-        var location = LanguageServerUtils.astNodeToLocation(otherNode, uri);
-        if( location != null )
-            location.setUri(clientUri(uri));
-        return List.of(new DiagnosticRelatedInformation(location, ria.getOtherMessage()));
+    private static DiagnosticSeverity severity(Severity severity) {
+        return switch( severity ) {
+            case ERROR -> DiagnosticSeverity.Error;
+            case WARNING -> DiagnosticSeverity.Warning;
+            case HINT -> DiagnosticSeverity.Information;
+        };
+    }
+
+    private List<DiagnosticRelatedInformation> relatedInformation(EntryDiagnostic d, URI uri, SourceFile source) {
+        var result = new ArrayList<DiagnosticRelatedInformation>();
+        for( var label : d.related() ) {
+            var range = LanguageServerUtils.toRange(source, label.span());
+            if( range != null )
+                result.add(new DiagnosticRelatedInformation(new Location(clientUri(uri), range), label.message()));
+        }
+        return result.isEmpty() ? null : result;
     }
 
 }

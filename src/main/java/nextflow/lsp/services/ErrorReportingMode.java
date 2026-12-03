@@ -15,23 +15,23 @@
  */
 package nextflow.lsp.services;
 
-import nextflow.script.control.ParanoidWarning;
-import org.codehaus.groovy.control.messages.WarningMessage;
-import org.codehaus.groovy.syntax.SyntaxException;
+import nextflow.lang.diag.Severity;
 
+/**
+ * Which diagnostics are reported: none, errors, errors and warnings,
+ * or also the hints of paranoid checks.
+ */
 public enum ErrorReportingMode {
     OFF,
     ERRORS,
     WARNINGS,
     PARANOID;
 
-    public boolean isRelevant(SyntaxException error) {
-        return this != OFF;
-    }
-
-    public boolean isRelevant(WarningMessage warning) {
-        if( warning instanceof ParanoidWarning )
-            return this == PARANOID;
-        return compareTo(WARNINGS) >= 0;
+    public boolean isRelevant(Severity severity) {
+        return switch( severity ) {
+            case ERROR -> this != OFF;
+            case WARNING -> compareTo(WARNINGS) >= 0;
+            case HINT -> this == PARANOID;
+        };
     }
 }

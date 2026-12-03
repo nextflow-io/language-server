@@ -282,6 +282,110 @@ class ScriptCompletionTest {
     }
 
     @Test
+    void completeMembersInScriptWithAnotherSyntaxError() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                def foo: Path = file('a.txt')
+                foo.
+            }
+
+            def broken() {
+                return 1 +
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(2, 8));
+
+        // both errors are reported, so the script is not well-formed
+        assertThat(server.client().getDiagnostics(uri)).hasSizeGreaterThanOrEqualTo(2);
+        assertThat(completions).extracting(CompletionItem::getLabel).contains("baseName", "name", "text");
+        assertThat(completions).extracting(CompletionItem::getLabel).doesNotContain("foo", "workflow");
+
+        server.change("main.nf", """
+            workflow {
+                def foo: Path = file('a.txt')
+                foo.ba
+            }
+
+            def broken() {
+                return 1 +
+            }
+            """);
+        completions = getCompletions(server, uri, new Position(2, 10));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).contains("baseName");
+        assertThat(completions).extracting(CompletionItem::getLabel).allMatch(label -> label.startsWith("ba"));
+    }
+
+    @Test
+    void completeMembersAfterDotWhenTheNextLineContinuesTheExpression() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        // `channel.` followed by `ch = ...` is parsed as `channel.ch = ...`
+        server.open("main.nf", """
+            workflow {
+                channel.
+                ch = 1
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(1, 12));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).contains("of", "fromPath", "empty");
+    }
+
+    @Test
+    void completeVariablesOfClosureBodyAfterItsLastStatement() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                channel.of(1).map { v ->
+                    def w = v
+
+                }
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(3, 8));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).contains("v", "w");
+    }
+
+    @Test
+    void excludeClosureParamsAfterTheClosure() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                channel.of(1).map { v -> v }
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(1, 32));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).doesNotContain("v");
+    }
+
+    @Test
+    void noItemForMissingNameOfIncompleteDeclaration() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                def x = 1
+                def 
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(2, 8));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).contains("x").doesNotContain("");
+    }
+
+    @Test
     void noCompletionsInsideComment() {
         var server = TestServer.start();
         var uri = getUri("main.nf");

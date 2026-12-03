@@ -63,6 +63,7 @@ All fixtures are in `src/test/java`, in `nextflow.lsp` (server level) or `nextfl
 | `DirectExecutorService` | Runs each task on the calling thread. The default read pool and IO executor of `TestEnvironment`. |
 | `ForwardingFileAccess` | Forwards to the system file access. Subclass it to inject faults or observe reads (`withFiles(new ForwardingFileAccess() { ... })`). |
 | `FixtureRegistry` | In-process plugin registry client over the registry fixtures. Records `fetches`, and returns `overrides` to simulate failures. Pass your own instance with `withRegistry(url -> registry)` to inspect it. |
+| `Builder.beforeAnalysis` | A test seam called with each script of an nf-lang analysis before it runs (`server.workspace().builder().beforeAnalysis = module -> ...`). Throw from it to test how a build contains analysis failures (`WorkspaceBuildAnalysisTest`). |
 | `FakeState` | Scripted `EngineState` that logs what the engine asks of it, for `EngineTest` only. |
 
 Choosing a level:
@@ -143,6 +144,10 @@ A fix for a GitHub issue gets a test that fails without the fix. Name it after t
 @Test
 void crossFileRequestAfterOpenGetsFullResults() { ... }
 ```
+
+## No Groovy
+
+`GroovyFreeTest` checks that the runtime classpath of the main source set, which is the content of the shadow jar (the build passes it as the system property `runtime.classpath`), has no Groovy jar and no class that references `groovy/` or `org/codehaus/groovy/`, and that the test JVM cannot load Groovy. A dependency that brings Groovy back fails it. `src/spec` is not checked, since it runs only at build time.
 
 ## Benchmark
 

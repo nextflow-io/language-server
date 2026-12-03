@@ -107,4 +107,80 @@ class ScriptReferencesTest {
         assertThat(references.get(mainUri).get(1).getEnd()).isEqualTo(new Position(3, 11));
     }
 
+    @Test
+    void getReferencesOfRecordFieldInEveryFile() {
+        var server = TestServer.start();
+        var mainUri = getUri("main.nf");
+        var moduleUri = getUri("Sample.nf");
+
+        server.open("Sample.nf", """
+            record Sample {
+                id: String
+            }
+            """);
+        server.open("main.nf", """
+            include { Sample } from './Sample.nf'
+
+            nextflow.enable.types = true
+
+            workflow {
+                def s: Sample = record(id: 'a')
+                println s.id
+            }
+            """);
+        var references = getReferences(server, moduleUri, new Position(1, 4));
+
+        assertThat(references.get(moduleUri)).hasSize(1);
+        assertThat(references.get(mainUri)).hasSize(1);
+        assertThat(references.get(mainUri).get(0).getStart()).isEqualTo(new Position(6, 12));
+        assertThat(references.get(mainUri).get(0).getEnd()).isEqualTo(new Position(6, 16));
+    }
+
+    /**
+     * A call or include refers to a function by name, so every
+     * overload shares the references of the name.
+     */
+    @Test
+    void getReferencesOfEveryOverloadOfFunction() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            def greet(name) {
+            }
+
+            def greet(name, greeting) {
+            }
+
+            workflow {
+                greet('a')
+                greet('a', 'hi')
+            }
+            """);
+        var references = getReferences(server, uri, new Position(7, 4));
+
+        assertThat(references.get(uri)).extracting(r -> r.getStart().getLine()).containsExactly(0, 3, 7, 8);
+    }
+
+    @Test
+    void getReferencesOfEveryOverloadOfPluginFunction() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("nextflow.config", "plugins { id 'nf-schema@2.7.3' }");
+        server.settle();
+        server.open("main.nf", """
+            include { paramsHelp } from 'plugin/nf-schema'
+
+            workflow {
+                paramsHelp([:])
+                paramsHelp([:], 'x')
+            }
+            """);
+        server.settle();
+        var references = getReferences(server, uri, new Position(0, 10));
+
+        assertThat(references.get(uri)).extracting(r -> r.getStart().getLine()).containsExactly(0, 3, 4);
+    }
+
 }

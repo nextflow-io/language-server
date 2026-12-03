@@ -30,7 +30,6 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
 
-import nextflow.lsp.compiler.LanguageServerCompiler;
 import nextflow.lsp.services.LanguageServerConfiguration;
 import nextflow.lsp.util.Logger;
 import nextflow.util.PathUtils;
@@ -277,6 +276,10 @@ public final class Workspace implements EngineState {
 
     PluginSpecs plugins() {
         return plugins;
+    }
+
+    Builder builder() {
+        return builder;
     }
 
     /**
@@ -623,7 +626,7 @@ public final class Workspace implements EngineState {
             for( var project : folders ) {
                 var lib = project.root.resolve("lib");
                 if( path.startsWith(lib) )
-                    libChanged(project, fileName.endsWith(".jar") || path.equals(lib));
+                    libChanged(project);
             }
             if( "nextflow_schema.json".equals(fileName) )
                 schemaChanged(path.getParent());
@@ -696,10 +699,9 @@ public final class Workspace implements EngineState {
             project.addedDuringWalk.add(uri);
     }
 
-    private void libChanged(Project project, boolean jar) {
-        // a new classpath needs a new compiler
-        if( jar )
-            project.scriptCompiler = LanguageServerCompiler.forScripts(project.root);
+    private void libChanged(Project project) {
+        // indexed again by the next build
+        project.libIndex = null;
         for( var entry : project.entries() ) {
             if( entry.kind == FileKind.SCRIPT )
                 project.bump(entry);

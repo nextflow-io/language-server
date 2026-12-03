@@ -141,6 +141,60 @@ class ConfigCompletionTest {
     }
 
     @Test
+    void provideProcessOptionsInsideProcessSelector() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process {
+                withName: 'FOO' {
+                    cp
+                }
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(2, 10));
+
+        // the selector is not part of the scope name
+        assertThat(findByLabel(completions, "cpus")).extracting(CompletionItem::getDetail).isEqualTo("cpus: Integer");
+    }
+
+    @Test
+    void provideParamsOfConfigFileAsMembersOfParams() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            params.outdir = 'results'
+            params.count = 2
+            process.ext.args = { params. }
+            """);
+        var completions = getCompletions(server, uri, new Position(2, 28));
+
+        assertThat(completions).extracting(CompletionItem::getLabel).containsExactlyInAnyOrder("outdir", "count");
+        assertThat(findByLabel(completions, "count")).extracting(CompletionItem::getDetail).isEqualTo("count: Integer");
+    }
+
+    @Test
+    void provideEachBuiltInNameOnceInsideClosure() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process {
+                cpus = { 1 }
+            }
+            """);
+        var completions = getCompletions(server, uri, new Position(1, 13));
+
+        // the process scope and the config scope both declare these names
+        assertThat(completions).extracting(CompletionItem::getLabel).contains("task");
+        assertThat(completions).filteredOn(item -> "projectDir".equals(item.getLabel())).hasSize(1);
+        assertThat(completions).filteredOn(item -> "env".equals(item.getLabel())).hasSize(1);
+        // overloads are distinct items
+        assertThat(completions).filteredOn(item -> "println".equals(item.getLabel())).hasSize(2);
+    }
+
+    @Test
     void noCompletionsForFileThatIsNotOpen() {
         var server = TestServer.start();
 

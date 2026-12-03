@@ -1,0 +1,32 @@
+flowchart TB
+  subgraph " "
+    subgraph params
+      v0["input"]
+      v4["flag"]
+    end
+    v2([SPLIT])
+    click v2 href "main.nf" _blank
+    v6([MERGE])
+    click v6 href "main.nf" _blank
+    v9([EMIT_ALL])
+    click v9 href "main.nf" _blank
+    subgraph publish
+      v10["merged"]
+    end
+    v0 --> v2
+    v2 --> v6
+    v4 --> v6
+    v6 --> v9
+    v9 --> v10
+  end
+
+flowchart TB
+  subgraph EMIT_ALL
+    subgraph take
+      v0["ch"]
+    end
+    subgraph emit
+      v1["ch_out"]
+    end
+    v0 --> v1
+  end

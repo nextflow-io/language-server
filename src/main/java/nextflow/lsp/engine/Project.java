@@ -23,21 +23,19 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
-import nextflow.lsp.compiler.LanguageServerCompiler;
+import nextflow.lang.resolve.LibIndex;
 import nextflow.util.PathUtils;
-import org.codehaus.groovy.ast.ASTNode;
 
 /**
  * The managed files of a workspace folder (or of the default
- * project, which has no root), with their compilers, dependency
- * graph and index status.
+ * project, which has no root), with their dependency graph, the
+ * index of the `lib/` classes, and index status.
  *
  * Freshness is computed from build stamps (see {@link FileEntry})
  * on every query, so there is no cached state to invalidate.
@@ -65,15 +63,12 @@ final class Project {
 
     private final Workspace workspace;
 
-    LanguageServerCompiler scriptCompiler;
-
-    final LanguageServerCompiler configCompiler;
+    // the classes declared in `lib/`, or null if they must be indexed again
+    LibIndex libIndex;
 
     private final Map<URI, FileEntry> files = new LinkedHashMap<>();
 
     final DependencyGraph graph = new DependencyGraph();
-
-    final Map<ASTNode, FileEntry> nodeOwner = new IdentityHashMap<>();
 
     IndexStatus index;
 
@@ -90,8 +85,7 @@ final class Project {
         this.name = name;
         this.root = root;
         this.workspace = workspace;
-        this.scriptCompiler = LanguageServerCompiler.forScripts(root);
-        this.configCompiler = LanguageServerCompiler.forConfigs();
+        this.libIndex = root != null ? null : LibIndex.EMPTY;
         this.index = root != null ? IndexStatus.NOT_STARTED : IndexStatus.READY;
     }
 
@@ -123,20 +117,10 @@ final class Project {
     List<FileEntry> builtEntries(FileKind kind) {
         var result = new ArrayList<FileEntry>();
         for( var entry : entries() ) {
-            if( entry.kind == kind && entry.unit != null )
+            if( entry.kind == kind && entry.root() != null )
                 result.add(entry);
         }
         return result;
-    }
-
-    /**
-     * Get the entry that contains an indexed AST node, or null if
-     * the node is not indexed (built-in, plugin or superseded).
-     *
-     * @param node
-     */
-    FileEntry ownerOf(ASTNode node) {
-        return node != null ? nodeOwner.get(node) : null;
     }
 
     boolean isIndexed() {
@@ -260,9 +244,7 @@ final class Project {
      * @param entry
      */
     void releaseBuild(FileEntry entry) {
-        compilerFor(entry.kind).getSources().remove(entry.uri);
-        unindex(entry);
-        entry.unit = null;
+        entry.releaseAst();
         graph.setEdges(entry.uri, entry.depStamps.keySet(), List.of());
     }
 
@@ -330,19 +312,6 @@ final class Project {
                 queue.addAll(entry.depStamps.keySet());
         }
         return result;
-    }
-
-    void unindex(FileEntry entry) {
-        for( var node : entry.nodes ) {
-            if( nodeOwner.get(node) == entry )
-                nodeOwner.remove(node);
-        }
-        entry.nodes = List.of();
-        entry.parents = Map.of();
-    }
-
-    LanguageServerCompiler compilerFor(FileKind kind) {
-        return kind == FileKind.SCRIPT ? scriptCompiler : configCompiler;
     }
 
     // -- freshness

@@ -16,18 +16,29 @@
 package nextflow.lsp.services.script;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Node;
+import nextflow.lang.ast.Nodes;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.resolve.Symbol;
+import nextflow.lang.source.SourceFile;
+import nextflow.lsp.ast.Definitions;
 import nextflow.lsp.ast.ScriptView;
-import nextflow.script.ast.ProcessNode;
-import nextflow.script.ast.WorkflowNode;
 import org.eclipse.lsp4j.jsonrpc.CancelChecker;
 
-import static nextflow.script.types.TypeCheckingUtils.*;
-
 /**
+ * Preview the processes and workflows of every script in the
+ * workspace, with the processes and workflows that each workflow
+ * calls.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
@@ -52,34 +63,66 @@ public class WorkspacePreviewProvider {
 
     private Stream<? extends Object> definitions(URI uri) {
         cancelChecker.checkCanceled();
-        var processes = ast.getProcessNodes(uri).stream()
+        var source = ast.getSource(uri);
+        var resolution = ast.getResolution(uri);
+        var processes = ast.getDeclarations(uri, Decl.Process.class).stream()
             .map(pn -> Map.of(
-                "name", pn.getName(),
+                "name", pn.name().text(),
                 "type", "process",
                 "path", uri.getPath(),
-                "line", pn.getLineNumber() - 1
+                "line", line(source, pn)
             ));
-        var workflows = ast.getWorkflowNodes(uri).stream()
+        var workflows = ast.getDeclarations(uri, Decl.class).stream()
+            .filter(decl -> decl instanceof Decl.Workflow || decl instanceof Decl.UnnamedWorkflow)
             .map(wn -> Map.of(
-                "name", wn.isEntry() ? "<entry>" : wn.getName(),
+                "name", wn instanceof Decl.Workflow w ? w.name().text() : "<entry>",
                 "type", "workflow",
                 "path", uri.getPath(),
-                "line", wn.getLineNumber() - 1,
-                "children", children(wn)
+                "line", line(source, wn),
+                "children", children(wn, resolution)
             ));
         return Stream.concat(processes, workflows);
     }
 
-    private List<? extends Object> children(WorkflowNode node) {
-        return new OutgoingCallsVisitor().apply(node).stream()
-            .map(call -> resolveMethodCall(call))
-            .filter(mn -> mn instanceof ProcessNode || mn instanceof WorkflowNode)
-            .distinct()
-            .map(mn -> Map.of(
-                "name", mn.getName() != null ? mn.getName() : "<entry>",
-                "path", ast.getURI(mn).getPath()
-            ))
-            .toList();
+    private static int line(SourceFile source, Decl decl) {
+        return source.line(decl.span().start()) - 1;
+    }
+
+    private static List<? extends Object> children(Decl node, Resolution resolution) {
+        if( resolution == null )
+            return List.of();
+        var main = node instanceof Decl.Workflow w ? w.main() : ((Decl.UnnamedWorkflow) node).main();
+        if( main == null )
+            return List.of();
+        var calls = new ArrayList<Expr.Call>();
+        collectCalls(main, calls);
+        Set<Decl> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        var result = new ArrayList<Map<String,String>>();
+        for( var call : calls ) {
+            var symbol = resolution.refs().get(call);
+            if( symbol instanceof Symbol.TopLevel tl && (tl.isProcess() || tl.isWorkflow()) ) {
+                if( visited.add(tl.decl()) )
+                    result.add(Map.of("name", Definitions.nameOf(tl.decl()).text(), "path", tl.module().uri().getPath()));
+            }
+            else if( symbol instanceof Symbol.PipelinePart pp && pp.isWorkflow() ) {
+                if( visited.add(pp.decl()) )
+                    result.add(Map.of("name", "<entry>", "path", pp.module().uri().getPath()));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Collect the calls on a plain name, each after the calls in its
+     * receiver and arguments (as the former Groovy visitor did).
+     *
+     * @param node
+     * @param result
+     */
+    private static void collectCalls(Node node, List<Expr.Call> result) {
+        Nodes.forEachChild(node, (child) -> collectCalls(child, result));
+        if( node instanceof Expr.Call call && call.receiver() == null && !call.name().isMissing() )
+            result.add(call);
     }
 
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2025, Seqera Labs
+ * Copyright 2024-2026, Seqera Labs
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,42 +16,34 @@
 package nextflow.lsp.services.script;
 
 import java.net.URI;
+import java.util.List;
 
-import nextflow.lsp.ast.ASTNodeStringUtils;
-import nextflow.lsp.ast.LanguageServerASTUtils;
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Node;
+import nextflow.lang.ast.Param;
+import nextflow.lsp.ast.AstView;
+import nextflow.lsp.ast.Definition;
+import nextflow.lsp.ast.Definitions;
+import nextflow.lsp.ast.Labels;
+import nextflow.lsp.ast.References;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.HoverProvider;
+import nextflow.lsp.util.LanguageServerUtils;
 import nextflow.lsp.util.Logger;
-import nextflow.script.ast.FunctionNode;
-import nextflow.script.ast.IncludeEntryNode;
-import nextflow.script.ast.ProcessNode;
-import nextflow.script.ast.WorkflowNode;
-import nextflow.script.dsl.Types;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.MethodNode;
-import org.codehaus.groovy.ast.Variable;
-import org.codehaus.groovy.ast.expr.Expression;
-import org.codehaus.groovy.ast.expr.MethodCallExpression;
-import org.codehaus.groovy.ast.expr.VariableExpression;
-import org.codehaus.groovy.ast.stmt.BlockStatement;
-import org.codehaus.groovy.ast.stmt.Statement;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.MarkupContent;
 import org.eclipse.lsp4j.MarkupKind;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 
-import static nextflow.script.types.TypeCheckingUtils.*;
-
 /**
  * Provide hints for an expression or statement when hovered
- * based on available definitions and Groovydoc comments.
+ * based on available definitions and doc comments.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
 public class ScriptHoverProvider implements HoverProvider {
-
-    private static Logger log = Logger.getInstance();
 
     private ScriptView ast;
 
@@ -61,67 +53,45 @@ public class ScriptHoverProvider implements HoverProvider {
 
     @Override
     public Hover hover(TextDocumentIdentifier textDocument, Position position) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing hover hint");
-            return null;
-        }
-
         var uri = URI.create(textDocument.getUri());
         var nodeStack = ast.getNodesAtPosition(uri, position);
         if( nodeStack.isEmpty() )
             return null;
 
         var offsetNode = nodeStack.get(0);
-        var defNode = LanguageServerASTUtils.getDefinition(offsetNode);
+        // the value of a named argument, feature flag or param shows its definition
+        var parent = nodeStack.size() > 1 ? nodeStack.get(1) : null;
+        if( isLiteral(offsetNode) && (parent instanceof Expr.NamedArg || parent instanceof Decl.FeatureFlag || parent instanceof Param) )
+            offsetNode = parent;
+        var definition = Definitions.of(ast, uri, offsetNode);
 
-        // don't show definition hover hint in the definition's own body
-        if( defNode == offsetNode ) {
-            if( position.getLine() != defNode.getLineNumber() - 1 )
-                defNode = null;
+        // don't show the hover hint of a declaration in its own body
+        if( definition instanceof Definition.Source source && source.node() == offsetNode ) {
+            var file = ast.getSource(uri);
+            if( position.getLine() != file.line(offsetNode.span().start()) - 1 )
+                definition = null;
         }
 
         var builder = new StringBuilder();
 
-        var label = defNode instanceof WorkflowNode wn && wn.isEntry()
-            ? ASTNodeStringUtils.entryWorkflowToLabel(wn, getAlias(offsetNode))
-            : ASTNodeStringUtils.getLabel(defNode);
+        var context = definition instanceof Definition.Source source ? Labels.Context.of(ast, source.uri()) : null;
+        var label = isEntryWorkflow(definition) && context != null
+            ? Labels.entryWorkflowLabel(context, getAlias(offsetNode, definition))
+            : Labels.label(definition, context);
         if( label != null ) {
             builder.append("```nextflow\n");
             builder.append(label);
             builder.append("\n```");
         }
 
-        var documentation = ASTNodeStringUtils.getDocumentation(defNode);
+        var documentation = Labels.documentation(definition, context);
         if( documentation != null ) {
             builder.append("\n\n---\n\n");
             builder.append(documentation);
         }
 
-        if( Logger.isDebugEnabled() ) {
-            builder.append("\n\n---\n\n");
-            builder.append("```\n");
-            for( int i = 0; i < nodeStack.size(); i++ ) {
-                var node = nodeStack.get(nodeStack.size() - 1 - i);
-                builder.append("  ".repeat(i));
-                builder.append(node.getClass().getSimpleName());
-                builder.append(String.format("(%d:%d-%d:%d)", node.getLineNumber(), node.getColumnNumber(), node.getLastLineNumber(), node.getLastColumnNumber() - 1));
-                var scope =
-                    node instanceof BlockStatement block ? block.getVariableScope() :
-                    node instanceof MethodNode mn ? mn.getVariableScope() :
-                    null;
-                if( scope != null && scope.isClassScope() ) {
-                    builder.append(" [");
-                    builder.append(scope.getClassScope().getNameWithoutPackage());
-                    builder.append(']');
-                }
-                if( node instanceof Expression exp ) {
-                    builder.append(": ");
-                    builder.append(Types.getName(getType(exp)));
-                }
-                builder.append('\n');
-            }
-            builder.append("\n```");
-        }
+        if( Logger.isDebugEnabled() )
+            appendNodeStack(builder, ast, uri, nodeStack);
 
         var value = builder.toString();
         if( value.isEmpty() )
@@ -129,19 +99,70 @@ public class ScriptHoverProvider implements HoverProvider {
         return new Hover(new MarkupContent(MarkupKind.MARKDOWN, value));
     }
 
+    static boolean isLiteral(Node node) {
+        return node instanceof Expr.StrLit || node instanceof Expr.InterpStr
+            || node instanceof Expr.IntLit || node instanceof Expr.FloatLit
+            || node instanceof Expr.BoolLit || node instanceof Expr.NullLit;
+    }
+
+    private static boolean isEntryWorkflow(Definition definition) {
+        return definition instanceof Definition.Source source
+            && (source.node() instanceof Decl.UnnamedWorkflow || source.node() instanceof Decl.Snippet);
+    }
+
     /**
-     * Get the name by which an included pipeline is referenced.
-     *
-     * @param node
+     * Get the name by which an included pipeline is referenced, or null
+     * for the entry workflow itself.
      */
-    private static String getAlias(ASTNode node) {
-        if( node instanceof MethodCallExpression mce )
-            return mce.getMethodAsString();
-        if( node instanceof VariableExpression ve )
-            return ve.getName();
-        if( node instanceof IncludeEntryNode entry )
-            return entry.getNameOrAlias();
-        return null;
+    private static String getAlias(Node node, Definition definition) {
+        if( definition instanceof Definition.Source source && source.node() == node )
+            return null;
+        var name = References.referenceName(node, -1);
+        return name != null ? name.text() : null;
+    }
+
+    /**
+     * Append the node stack at the hover position, outermost first, for
+     * debugging.
+     */
+    static void appendNodeStack(StringBuilder builder, AstView ast, URI uri, List<Node> nodeStack) {
+        var source = ast.getSource(uri);
+        var scripts = ast instanceof ScriptView sv ? sv : null;
+        builder.append("\n\n---\n\n");
+        builder.append("```\n");
+        for( int i = 0; i < nodeStack.size(); i++ ) {
+            var node = nodeStack.get(nodeStack.size() - 1 - i);
+            var range = LanguageServerUtils.toRange(source, node.span());
+            builder.append("  ".repeat(i));
+            builder.append(node.getClass().getSimpleName());
+            if( range != null ) {
+                builder.append(String.format("(%d:%d-%d:%d)",
+                    range.getStart().getLine() + 1, range.getStart().getCharacter() + 1,
+                    range.getEnd().getLine() + 1, range.getEnd().getCharacter()));
+            }
+            if( node instanceof Expr expr && scripts != null ) {
+                var type = typeOf(scripts, uri, expr);
+                if( type != null ) {
+                    builder.append(": ");
+                    builder.append(type);
+                }
+            }
+            builder.append('\n');
+        }
+        builder.append("\n```");
+    }
+
+    private static String typeOf(ScriptView ast, URI uri, Expr expr) {
+        var module = ast.getModule(uri);
+        var analysis = ast.getAnalysis(uri);
+        if( module == null || analysis == null )
+            return null;
+        try {
+            return analysis.typeOf(module, expr).display();
+        }
+        catch( RuntimeException e ) {
+            return null;
+        }
     }
 
 }

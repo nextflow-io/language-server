@@ -2,12 +2,16 @@
 
 ## Building
 
-The language server is built with Gradle and a Corretto 25 JDK, which Gradle downloads if no matching JDK is installed. It depends on the nf-lang module of [Nextflow](https://github.com/nextflow-io/nextflow), which `make` builds from `../nextflow`:
+The language server is built with Gradle and a Corretto 25 JDK, which Gradle downloads if no matching JDK is installed. It depends on the nf-lang module of [Nextflow](https://github.com/nextflow-io/nextflow) (`26.11.0-edge`), which `make` publishes from the Nextflow checkout `NF_LANG_DIR` (default `../worktrees/nextflow/handwritten-parser/nextflow`) to `$(NF_LANG_DIR)/build/nf-lang-repo`, a local Maven repository that the build reads only this version of nf-lang from (not `~/.m2`):
 
 ```sh
-git clone https://github.com/nextflow-io/nextflow ../nextflow
-make
+make                                  # or: make nf-lang, after changing nf-lang
+make NF_LANG_DIR=../nextflow          # another checkout
 ```
+
+`make compile` and `make test` pass the repository to Gradle (`-PnfLangRepo=<dir>`); plain `./gradlew` reads the default one. This setup is temporary: once nf-lang with the changes for the language server is released, the build depends on it from Maven (see "Before merging" in [ADR 20261119](docs/adr/20261119-handwritten-nf-lang.md#implementation-notes)).
+
+The server has no Groovy dependency. Groovy is used only at build time, by `src/spec/groovy/nextflow/SpecWriter.groovy`, which the `buildSpec` task runs on the Nextflow runtime (the `nextflowRuntime` dependencies) to generate the core definitions (`definitions.json`) that the jar includes.
 
 The jar is compiled for Java 17, since it is also released for platforms without a standalone bundle. To run it:
 

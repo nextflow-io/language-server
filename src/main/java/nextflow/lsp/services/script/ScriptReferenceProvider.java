@@ -17,24 +17,19 @@ package nextflow.lsp.services.script;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 
-import nextflow.lsp.ast.LanguageServerASTUtils;
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Node;
+import nextflow.lsp.ast.Definition;
+import nextflow.lsp.ast.Definitions;
+import nextflow.lsp.ast.Located;
+import nextflow.lsp.ast.References;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.ReferenceProvider;
 import nextflow.lsp.services.RenameProvider;
 import nextflow.lsp.util.LanguageServerUtils;
-import nextflow.lsp.util.Logger;
-import nextflow.script.ast.IncludeEntryNode;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.ClassNode;
-import org.codehaus.groovy.ast.MethodNode;
-import org.codehaus.groovy.ast.Variable;
-import org.codehaus.groovy.ast.expr.ClassExpression;
-import org.codehaus.groovy.ast.expr.ConstantExpression;
-import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
@@ -45,11 +40,13 @@ import org.eclipse.lsp4j.jsonrpc.CancelChecker;
 /**
  * Find or rename all references of a symbol.
  *
+ * A name that is an include alias refers to its declaration only in
+ * the including script, so the references of an alias are those in that
+ * script, and renaming it renames only the alias.
+ *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
 public class ScriptReferenceProvider implements ReferenceProvider, RenameProvider {
-
-    private static Logger log = Logger.getInstance();
 
     private ScriptView ast;
 
@@ -62,203 +59,90 @@ public class ScriptReferenceProvider implements ReferenceProvider, RenameProvide
 
     @Override
     public List<? extends Location> references(TextDocumentIdentifier textDocument, Position position, boolean includeDeclaration) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing references");
-            return Collections.emptyList();
-        }
-
         var uri = URI.create(textDocument.getUri());
-        var offsetNode = ast.getNodeAtPosition(uri, position);
-        if( offsetNode == null )
-            return Collections.emptyList();
+        var target = target(uri, position);
+        if( target == null )
+            return List.of();
 
-        var symbolName = getSymbolName(offsetNode, position);
-        if( symbolName == null )
-            return Collections.emptyList();
-
-        var defNode = LanguageServerASTUtils.getDefinition(offsetNode);
-        var isAlias = !symbolName.equals(getSymbolName(defNode, null));
-        var references = LanguageServerASTUtils.getReferences(defNode, ast, includeDeclaration, cancelChecker);
         var result = new ArrayList<Location>();
-        references.forEachRemaining((refNode) -> {
-            var refUri = ast.getURI(refNode);
-            if( isAlias ) {
-                if( !uri.equals(refUri) || !isSameAlias(refNode, symbolName) )
-                    return;
-            }
-            var location = LanguageServerUtils.astNodeToLocation(refNode, refUri);
+        for( var ref : references(uri, target, includeDeclaration) ) {
+            var location = LanguageServerUtils.toLocation(ref.uri(), ast.getSource(ref.uri()), ref.node().span());
             if( location != null )
                 result.add(location);
-        });
-
+        }
         return result;
     }
 
     @Override
     public WorkspaceEdit rename(TextDocumentIdentifier textDocument, Position position, String newName) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing rename");
-            return null;
-        }
-
         var uri = URI.create(textDocument.getUri());
-        var offsetNode = ast.getNodeAtPosition(uri, position);
-        if( offsetNode == null )
-            return null;
-
-        var oldName = getSymbolName(offsetNode, position);
-        if( oldName == null )
+        var target = target(uri, position);
+        if( target == null )
             return null;
 
         // built-in names can't be renamed
-        var defNode = LanguageServerASTUtils.getDefinition(offsetNode);
-        if( defNode == null || ast.getURI(defNode) == null )
+        if( !(target.definition() instanceof Definition.Source source) || source.name() == null )
             return null;
 
-        var isAlias = !oldName.equals(getSymbolName(defNode, null));
-        var references = LanguageServerASTUtils.getReferences(defNode, ast, true, cancelChecker);
-        var changes = new HashMap<String,List<TextEdit>>();
-        references.forEachRemaining((refNode) -> {
-            var refUri = ast.getURI(refNode);
-            if( isAlias ) {
-                if( !uri.equals(refUri) || !isSameAlias(refNode, oldName) )
-                    return;
-            }
-            var key = refUri.toString();
-            if( !changes.containsKey(key) )
-                changes.put(key, new ArrayList<>());
-            var textEdit = getTextEdit(refNode, oldName, newName);
-            if( textEdit != null )
-                changes.get(key).add(textEdit);
-        });
+        // record fields and params are also named where they are given
+        // (record() arguments, config files, the command line)
+        var parent = ast.getParent(source.uri(), source.node());
+        if( parent instanceof Decl.RecordType || parent instanceof Decl.Params )
+            return null;
 
+        var changes = new LinkedHashMap<String,List<TextEdit>>();
+        for( var ref : references(uri, target, true) ) {
+            var edit = getTextEdit(ref, target.name(), newName);
+            if( edit != null )
+                changes.computeIfAbsent(ref.uri().toString(), (k) -> new ArrayList<>()).add(edit);
+        }
         return new WorkspaceEdit(changes);
     }
 
-    private String getSymbolName(ASTNode node, Position position) {
-        if( node instanceof ClassNode cn )
-            return cn.getName();
+    private record Target(Definition definition, String name, boolean isAlias) {}
 
-        if( node instanceof MethodNode mn )
-            return mn.getName();
-
-        if( node instanceof IncludeEntryNode entry && position != null )
-            return getIncludeNameOrAlias(entry, position);
-
-        if( node instanceof Variable v )
-            return v.getName();
-
-        if( node instanceof ClassExpression || node instanceof ConstantExpression )
-            return node.getText();
-
-        return null;
+    private Target target(URI uri, Position position) {
+        var offsetNode = ast.getNodeAtPosition(uri, position);
+        if( offsetNode == null )
+            return null;
+        var offset = LanguageServerUtils.toOffset(ast.getSource(uri), position);
+        var name = References.referenceName(offsetNode, offset);
+        if( name == null || name.isMissing() )
+            return null;
+        var definition = Definitions.of(ast, uri, offsetNode);
+        if( definition == null )
+            return null;
+        var isAlias = definition instanceof Definition.Source source
+            && source.name() != null
+            && !name.text().equals(source.name().text());
+        return new Target(definition, name.text(), isAlias);
     }
 
-    /**
-     * Since IncludeEntryNode doesn't have source mappings for the
-     * name and alias symbols, use the request position to determine
-     * whether the name or alias was selected.
-     *
-     * @param node
-     * @param position
-     */
-    private String getIncludeNameOrAlias(IncludeEntryNode node, Position position) {
-        if( node.alias == null )
-            return node.name;
-
-        var offset = position.getCharacter() - (node.getColumnNumber() - 1);
-        return offset <= node.name.length()
-            ? node.name
-            : node.alias;
+    private List<Located<Node>> references(URI uri, Target target, boolean includeDeclaration) {
+        var result = References.find(ast, target.definition(), includeDeclaration, cancelChecker);
+        if( !target.isAlias() )
+            return result;
+        return result.stream()
+            .filter(ref -> uri.equals(ref.uri()) && isSameAlias(ref.node(), target.name()))
+            .toList();
     }
 
-    private boolean isSameAlias(ASTNode node, String alias) {
-        var symbolName = node instanceof IncludeEntryNode entry
-            ? entry.alias
-            : getSymbolName(node, null);
-        return alias.equals(symbolName);
+    private static boolean isSameAlias(Node node, String alias) {
+        if( node instanceof Decl.IncludeName in )
+            return in.alias() != null && alias.equals(in.alias().text());
+        var name = References.referenceName(node, -1);
+        return name != null && alias.equals(name.text());
     }
 
-    private TextEdit getTextEdit(ASTNode node, String oldName, String newName) {
-        var range = LanguageServerUtils.astNodeToRange(node);
-
-        if( node instanceof ClassNode ) {
-            var firstLine = ast.getSourceText(node, false, 1);
-            var oldNameStart = firstLine.indexOf(oldName);
-            if( oldNameStart == -1 )
-                return null;
-
-            var start = range.getStart();
-            var end = range.getEnd();
-            end.setLine(start.getLine());
-            end.setCharacter(start.getCharacter() + oldNameStart + oldName.length());
-            start.setCharacter(start.getCharacter() + oldNameStart);
-
-            return new TextEdit(range, newName);
-        }
-
-        if( node instanceof MethodNode ) {
-            var firstLine = ast.getSourceText(node, false, 1);
-            var oldNameStart = firstLine.indexOf(oldName);
-            if( oldNameStart == -1 )
-                return null;
-
-            var start = range.getStart();
-            var end = range.getEnd();
-            end.setLine(start.getLine());
-            end.setCharacter(start.getCharacter() + oldNameStart + oldName.length());
-            start.setCharacter(start.getCharacter() + oldNameStart);
-
-            return new TextEdit(range, newName);
-        }
-
-        if( node instanceof IncludeEntryNode entry ) {
-            String name = entry.name;
-            String alias = entry.alias;
-
-            if( oldName.equals(name) )
-                name = newName;
-            else if( oldName.equals(alias) )
-                alias = newName;
-            else
-                return null;
-
-            var newText = alias != null
-                ? name + " as " + alias
-                : name;
-            return new TextEdit(range, newText);
-        }
-
-        if( node instanceof Variable v ) {
-            if( !oldName.equals(v.getName()) )
-                return null;
-
-            var start = range.getStart();
-            var end = range.getEnd();
-            end.setLine(start.getLine());
-            end.setCharacter(start.getCharacter() + oldName.length());
-
-            return new TextEdit(range, newName);
-        }
-
-        if( node instanceof MethodCallExpression mce ) {
-            if( !mce.isImplicitThis() || !oldName.equals(mce.getMethodAsString()) )
-                return null;
-
-            var start = range.getStart();
-            var end = range.getEnd();
-            end.setLine(start.getLine());
-            end.setCharacter(start.getCharacter() + oldName.length());
-
-            return new TextEdit(range, newName);
-        }
-
-        if( node instanceof ClassExpression ) {
-            if( oldName.equals(node.getText()) )
-                return new TextEdit(range, newName);
-        }
-
-        return null;
+    private TextEdit getTextEdit(Located<Node> ref, String oldName, String newName) {
+        var node = ref.node();
+        var name = node instanceof Decl.IncludeName in && !in.name().text().equals(oldName)
+            ? in.alias()
+            : References.referenceName(node, 0);
+        if( name == null || !name.text().equals(oldName) )
+            return null;
+        var range = LanguageServerUtils.toRange(ast.getSource(ref.uri()), name.span());
+        return range != null ? new TextEdit(range, newName) : null;
     }
 
 }

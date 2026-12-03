@@ -15,21 +15,14 @@
  */
 package nextflow.lsp.services.script;
 
-import java.io.IOException;
 import java.net.URI;
-import java.util.Collections;
 import java.util.List;
 
+import nextflow.lang.format.Formatter;
+import nextflow.lang.format.FormattingOptions;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.FormattingProvider;
-import nextflow.lsp.services.FormattingUtils;
 import nextflow.lsp.util.Logger;
-import nextflow.lsp.util.Positions;
-import nextflow.script.formatter.FormattingOptions;
-import nextflow.script.formatter.ScriptFormattingVisitor;
-import org.codehaus.groovy.runtime.IOGroovyMethods;
-import org.eclipse.lsp4j.Position;
-import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.TextEdit;
 
 /**
@@ -51,38 +44,16 @@ public class ScriptFormattingProvider implements FormattingProvider {
     public List<? extends TextEdit> formatting(URI uri, FormattingOptions options) {
         if( ast == null ) {
             log.error("ast cache is empty while providing formatting");
-            return Collections.emptyList();
+            return List.of();
         }
 
         if( !ast.hasAST(uri) || ast.hasSyntaxErrors(uri) ) {
             log.showError("Script could not be formatted because it has syntax errors: " + uri);
-            return Collections.emptyList();
+            return List.of();
         }
 
-        var sourceUnit = ast.getSourceUnit(uri);
-        String oldText;
-        try {
-            oldText = IOGroovyMethods.getText(sourceUnit.getSource().getReader());
-        }
-        catch( IOException e ) {
-            log.error("Failed to read source file: " + uri + " -- cause: " + e.toString());
-            return Collections.emptyList();
-        }
-
-        var range = new Range(new Position(0, 0), Positions.getPosition(oldText, oldText.length()));
-        var visitor = new ScriptFormattingVisitor(sourceUnit, options);
-        visitor.visit();
-        var newText = visitor.toString();
-
-        if( newText.equals(oldText) )
-            return Collections.emptyList();
-
-        if( !FormattingUtils.commentsPreserved(oldText, newText, false) ) {
-            log.showError("Refusing to format script because formatting would remove or alter comments (please report this as a bug): " + uri);
-            return Collections.emptyList();
-        }
-
-        return List.of( new TextEdit(range, newText) );
+        var result = Formatter.format(ast.getScriptFile(uri), ast.getResolution(uri), options);
+        return FormattingProvider.textEdits(uri, ast.getSource(uri), result, "script");
     }
 
 }

@@ -124,4 +124,60 @@ class ScriptDefinitionTest {
         assertThat(location.getRange().getEnd()).isEqualTo(new Position(2, 1));
     }
 
+    @Test
+    void getDefinitionOfRecordFieldInDifferentFile() {
+        var server = TestServer.start();
+        var mainUri = getUri("main.nf");
+        var moduleUri = getUri("Sample.nf");
+
+        server.open("Sample.nf", """
+            record Sample {
+                id: String
+            }
+            """);
+        server.open("main.nf", """
+            include { Sample } from './Sample.nf'
+
+            nextflow.enable.types = true
+
+            workflow {
+                def s: Sample = record(id: 'a')
+                println s.id
+            }
+            """);
+        var location = getDefinition(server, mainUri, new Position(6, 14));
+
+        assertThat(location).isNotNull();
+        assertThat(location.getUri()).isEqualTo(moduleUri);
+        assertThat(location.getRange().getStart()).isEqualTo(new Position(1, 4));
+        assertThat(location.getRange().getEnd()).isEqualTo(new Position(1, 14));
+    }
+
+    @Test
+    void getDefinitionOfWorkflowOutputFromPublishTarget() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                main:
+                ch = channel.of(1)
+
+                publish:
+                result = ch
+            }
+
+            output {
+                result {
+                    path '.'
+                }
+            }
+            """);
+        var location = getDefinition(server, uri, new Position(5, 4));
+
+        assertThat(location).isNotNull();
+        assertThat(location.getRange().getStart()).isEqualTo(new Position(9, 4));
+        assertThat(location.getRange().getEnd()).isEqualTo(new Position(11, 5));
+    }
+
 }
