@@ -31,26 +31,19 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-import nextflow.config.ast.ConfigAssignNode;
-import nextflow.config.ast.ConfigBlockNode;
-import nextflow.config.ast.ConfigIncludeNode;
-import nextflow.config.ast.ConfigStatement;
+import nextflow.lang.ast.ConfigStmt;
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Directive;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Node;
+import nextflow.lang.format.Formatter;
+import nextflow.lang.format.FormattingOptions;
+import nextflow.lang.resolve.ConfigResolver;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.source.SourceFile;
 import nextflow.lsp.ast.ConfigView;
 import nextflow.lsp.ast.ScriptView;
-import nextflow.lsp.util.Includes;
-import nextflow.script.ast.ProcessNode;
-import nextflow.script.ast.ProcessNodeV1;
-import nextflow.script.ast.ProcessNodeV2;
-import nextflow.script.formatter.Formatter;
-import nextflow.script.formatter.FormattingOptions;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.expr.ConstantExpression;
-import org.codehaus.groovy.ast.expr.Expression;
-import org.codehaus.groovy.ast.expr.MethodCallExpression;
-import org.codehaus.groovy.ast.stmt.Statement;
 import org.eclipse.lsp4j.jsonrpc.CancelChecker;
-
-import static nextflow.script.ast.ASTUtils.*;
 
 /**
  * Resolve the config settings that apply to a process, as a cascade of
@@ -113,8 +106,8 @@ public class ConfigPreviewProvider {
         if( !scriptAst.hasAST(uri) || scriptAst.hasErrors(uri) )
             return Map.of("error", "Config preview cannot be shown because the script has errors.");
 
-        var processNode = scriptAst.getProcessNodes(uri).stream()
-            .filter(pn -> pn.getName().equals(processName))
+        var processNode = scriptAst.getDeclarations(uri, Decl.Process.class).stream()
+            .filter(pn -> pn.name().text().equals(processName))
             .findFirst()
             .orElse(null);
         if( processNode == null )
@@ -124,7 +117,7 @@ public class ConfigPreviewProvider {
         if( rootConfig == null )
             return Map.of("error", "Config preview cannot be shown because the workspace has no nextflow.config file.");
         var activeProfiles = profiles != null ? profiles : List.<String>of();
-        var labels = labels(processNode);
+        var labels = labels(uri, processNode);
         var names = selectorNames(processName, qualifiedName);
 
         var collector = new ConfigCollector();
@@ -135,7 +128,7 @@ public class ConfigPreviewProvider {
             return Map.of("error", "Config preview cannot be shown because " + relativePath(collector.errored, rootConfig) + " has errors.");
 
         var entries = new ArrayList<>(collector.entries);
-        entries.addAll(bodyEntries(processNode));
+        entries.addAll(bodyEntries(uri, processNode));
 
         var ranked = entries.stream()
             .filter(entry -> matchesProfile(entry, activeProfiles))
@@ -166,24 +159,19 @@ public class ConfigPreviewProvider {
             .orElse(null);
     }
 
-    private static List<String> labels(ProcessNode node) {
+    private List<String> labels(URI uri, Decl.Process node) {
+        var source = scriptAst.getSource(uri);
         var result = new ArrayList<String>();
-        asDirectives(directivesOf(node)).forEach((call) -> {
-            if( !"label".equals(call.getMethodAsString()) )
-                return;
-            var args = asMethodCallArguments(call);
-            if( args.size() == 1 && args.get(0) instanceof ConstantExpression ce )
-                result.add(ce.getText());
-        });
+        for( var directive : node.directives() ) {
+            if( !"label".equals(directive.name().text()) || directive.args().size() != 1 )
+                continue;
+            var arg = directive.args().get(0);
+            if( arg instanceof Expr.StrLit sl )
+                result.add(sl.value());
+            else if( arg instanceof Expr.IntLit || arg instanceof Expr.FloatLit || arg instanceof Expr.BoolLit )
+                result.add(source.text(arg.span()));
+        }
         return result;
-    }
-
-    private static Statement directivesOf(ProcessNode node) {
-        if( node instanceof ProcessNodeV1 v1 )
-            return v1.directives;
-        if( node instanceof ProcessNodeV2 v2 )
-            return v2.directives;
-        return null;
     }
 
     /**
@@ -193,16 +181,27 @@ public class ConfigPreviewProvider {
      *
      * @param node
      */
-    private List<Entry> bodyEntries(ProcessNode node) {
-        var uri = scriptAst.getURI(node);
+    private List<Entry> bodyEntries(URI uri, Decl.Process node) {
+        var source = scriptAst.getSource(uri);
+        var resolution = scriptAst.getResolution(uri);
         var result = new ArrayList<Entry>();
-        asDirectives(directivesOf(node)).forEach((call) -> {
-            var name = call.getMethodAsString();
-            if( name == null )
-                return;
-            result.add(new Entry(name, formatArguments(call), "process body", RANK_PROCESS_BODY, null, uri, call.getLineNumber(), result.size()));
-        });
+        for( var directive : node.directives() ) {
+            var name = directive.name().text();
+            if( name.isEmpty() )
+                continue;
+            result.add(new Entry(name, formatArguments(directive, source, resolution), "process body", RANK_PROCESS_BODY, null, uri, line(source, directive), result.size()));
+        }
         return result;
+    }
+
+    /**
+     * Get the 1-based line of a node.
+     *
+     * @param source
+     * @param node
+     */
+    private static int line(SourceFile source, Node node) {
+        return source.line(node.span().start());
     }
 
     private static boolean matchesProfile(Entry entry, List<String> activeProfiles) {
@@ -343,16 +342,29 @@ public class ConfigPreviewProvider {
         }
     }
 
-    private static String formatArguments(MethodCallExpression call) {
-        var fmt = new Formatter(FORMATTING_OPTIONS);
-        fmt.visitArguments(asMethodCallArguments(call), false);
-        return fmt.toString().trim();
+    /**
+     * Format the arguments of a directive, with the positional arguments
+     * before the named arguments.
+     *
+     * @param directive
+     * @param source
+     * @param resolution
+     */
+    private static String formatArguments(Directive directive, SourceFile source, Resolution resolution) {
+        var result = new ArrayList<String>();
+        for( var arg : directive.args() ) {
+            if( arg instanceof Expr expr )
+                result.add(formatValue(expr, source, resolution));
+        }
+        for( var arg : directive.args() ) {
+            if( arg instanceof Expr.NamedArg na )
+                result.add(na.name().text() + ": " + formatValue(na.value(), source, resolution));
+        }
+        return String.join(", ", result);
     }
 
-    private static String formatValue(Expression value) {
-        var fmt = new Formatter(FORMATTING_OPTIONS);
-        fmt.visit(value);
-        return fmt.toString().trim();
+    private static String formatValue(Expr value, SourceFile source, Resolution resolution) {
+        return Formatter.format(value, source, resolution, FORMATTING_OPTIONS).trim();
     }
 
     /**
@@ -432,6 +444,12 @@ public class ConfigPreviewProvider {
     }
 
     /**
+     * A config file being walked, with what is needed to format its values.
+     */
+    private static record File(URI uri, SourceFile source, Resolution resolution) {
+    }
+
+    /**
      * Collect the settings in the `process` scope across a config file and
      * the config files that it includes.
      */
@@ -460,66 +478,72 @@ public class ConfigPreviewProvider {
             if( !hasAST )
                 return;
             including.push(uri);
-            visit(configAst.getConfigNode(uri).getConfigStatements(), uri, profile, scope, selector);
+            var file = new File(uri, configAst.getSource(uri), configAst.getResolution(uri));
+            visit(configAst.getConfigFile(uri).stmts(), file, profile, scope, selector);
             including.pop();
         }
 
-        private void visit(List<ConfigStatement> statements, URI uri, String profile, List<String> scope, String selector) {
+        private void visit(List<ConfigStmt> statements, File file, String profile, List<String> scope, String selector) {
             for( var stmt : statements ) {
-                if( stmt instanceof ConfigAssignNode node )
-                    visitAssign(node, uri, profile, scope, selector);
-                else if( stmt instanceof ConfigBlockNode node )
-                    visitBlock(node, uri, profile, scope, selector);
-                else if( stmt instanceof ConfigIncludeNode node )
-                    visitInclude(node, uri, profile, scope, selector);
+                if( stmt instanceof ConfigStmt.Assign node )
+                    visitAssign(node, file, profile, scope, selector);
+                else if( stmt instanceof ConfigStmt.Scope node )
+                    visitBlock(node, file, profile, scope, selector);
+                // a selector block applies to the enclosing scope
+                else if( stmt instanceof ConfigStmt.Selector node )
+                    visit(node.body(), file, profile, scope, node.kind().text() + ":" + node.pattern().text());
+                else if( stmt instanceof ConfigStmt.Include node )
+                    visitInclude(node, file, profile, scope, selector);
             }
         }
 
-        private void visitAssign(ConfigAssignNode node, URI uri, String profile, List<String> scope, String selector) {
+        private void visitAssign(ConfigStmt.Assign node, File file, String profile, List<String> scope, String selector) {
             var names = new ArrayList<String>(scope);
-            names.addAll(node.names);
+            node.path().forEach(name -> names.add(name.text()));
             // a fully qualified name may specify the profile, e.g. profiles.docker.process.cpus
             if( names.size() > 2 && "profiles".equals(names.get(0)) ) {
                 profile = names.get(1);
                 profileNames.add(profile);
-                names = new ArrayList<>(names.subList(2, names.size()));
+                names.subList(0, 2).clear();
             }
             if( names.size() < 2 || !"process".equals(names.get(0)) )
                 return;
             var name = String.join(".", names.subList(1, names.size()));
-            addEntry(name, formatValue(node.value), node, uri, profile, selector);
+            addEntry(name, formatValue(node.value(), file.source(), file.resolution()), node, file, profile, selector);
         }
 
-        private void visitBlock(ConfigBlockNode node, URI uri, String profile, List<String> scope, String selector) {
-            // a selector block applies to the enclosing scope
-            if( node.kind != null ) {
-                visit(node.statements, uri, profile, scope, node.kind + ":" + node.name);
-                return;
-            }
+        private void visitBlock(ConfigStmt.Scope node, File file, String profile, List<String> scope, String selector) {
+            var name = node.name().text();
             // each block in the profiles scope is a profile
-            if( scope.isEmpty() && "profiles".equals(node.name) ) {
-                for( var stmt : node.statements ) {
-                    if( !(stmt instanceof ConfigBlockNode child) || child.kind != null )
+            if( scope.isEmpty() && "profiles".equals(name) ) {
+                for( var stmt : node.body() ) {
+                    if( !(stmt instanceof ConfigStmt.Scope child) )
                         continue;
-                    profileNames.add(child.name);
-                    visit(child.statements, uri, child.name, List.of(), selector);
+                    var profileName = child.name().text();
+                    profileNames.add(profileName);
+                    visit(child.body(), file, profileName, List.of(), selector);
                 }
                 return;
             }
             var nested = new ArrayList<>(scope);
-            nested.add(node.name);
-            visit(node.statements, uri, profile, nested, selector);
+            nested.add(name);
+            visit(node.body(), file, profile, nested, selector);
         }
 
-        private void visitInclude(ConfigIncludeNode node, URI uri, String profile, List<String> scope, String selector) {
-            if( !(node.source instanceof ConstantExpression ce) )
+        private void visitInclude(ConfigStmt.Include node, File file, String profile, List<String> scope, String selector) {
+            if( !(node.path() instanceof Expr.StrLit sl) )
                 return;
-            var includeUri = Includes.configIncludeUri(uri, ce.getText());
-            if( includeUri != null )
-                walk(includeUri, profile, scope, selector);
+            URI includeUri;
+            try {
+                includeUri = ConfigResolver.includeUri(file.uri(), sl.value());
+            }
+            catch( RuntimeException e ) {
+                return;
+            }
+            walk(includeUri, profile, scope, selector);
         }
 
-        private void addEntry(String name, String value, ASTNode node, URI uri, String profile, String selector) {
+        private void addEntry(String name, String value, Node node, File file, String profile, String selector) {
             int rank;
             String source;
             if( selector == null ) {
@@ -537,7 +561,7 @@ public class ConfigPreviewProvider {
             else {
                 return;
             }
-            entries.add(new Entry(name, value, source, rank, profile, uri, node.getLineNumber(), seq++));
+            entries.add(new Entry(name, value, source, rank, profile, file.uri(), line(file.source(), node), seq++));
         }
 
     }

@@ -15,33 +15,28 @@
  */
 package nextflow.lsp.services.script;
 
+import java.util.ArrayList;
 import java.util.List;
 
+import nextflow.lang.ast.Decl;
+import nextflow.lang.diag.Severity;
+import nextflow.lang.resolve.Module;
+import nextflow.lang.types.MethodDecl;
+import nextflow.lsp.ast.EntryDiagnostic;
 import nextflow.lsp.spec.PluginSpec;
-import nextflow.script.ast.ASTNodeMarker;
-import nextflow.script.ast.FunctionNode;
-import nextflow.script.ast.IncludeNode;
-import nextflow.script.ast.ScriptNode;
-import nextflow.script.ast.ScriptVisitorSupport;
-import nextflow.script.control.PhaseAware;
-import nextflow.script.control.Phases;
-import nextflow.script.control.SeverityAware;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.MethodNode;
-import org.codehaus.groovy.control.SourceUnit;
-import org.codehaus.groovy.control.messages.SyntaxErrorMessage;
-import org.codehaus.groovy.syntax.SyntaxException;
 
 /**
- * Resolve plugin includes against plugin specs.
+ * Check plugin includes against plugin specs.
+ *
+ * The functions of a plugin are given to the nf-lang analysis
+ * separately (see {@link #functions}), so that typed scripts
+ * check their calls.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
-public class ResolvePluginIncludeVisitor extends ScriptVisitorSupport {
+public class ResolvePluginIncludeVisitor {
 
-    private SourceUnit sourceUnit;
-
-    private PluginResolver plugins;
+    public static final String PLUGIN_PREFIX = "plugin/";
 
     /**
      * Source of plugin specs for the plugin includes of a script.
@@ -65,86 +60,79 @@ public class ResolvePluginIncludeVisitor extends ScriptVisitorSupport {
         boolean isPending(String name);
     }
 
-    public ResolvePluginIncludeVisitor(SourceUnit sourceUnit, PluginResolver plugins) {
-        this.sourceUnit = sourceUnit;
+    private final Module module;
+
+    private final PluginResolver plugins;
+
+    public ResolvePluginIncludeVisitor(Module module, PluginResolver plugins) {
+        this.module = module;
         this.plugins = plugins;
     }
 
-    @Override
-    protected SourceUnit getSourceUnit() {
-        return sourceUnit;
+    /**
+     * Get the plugin name of an include source, or null if it is not
+     * a plugin include.
+     *
+     * @param source
+     */
+    public static String pluginName(String source) {
+        if( source == null || !source.startsWith(PLUGIN_PREFIX) )
+            return null;
+        var name = source.substring(PLUGIN_PREFIX.length());
+        var slash = name.indexOf('/');
+        return slash != -1 ? name.substring(0, slash) : name;
     }
 
-    public void visit() {
-        var moduleNode = sourceUnit.getAST();
-        if( moduleNode instanceof ScriptNode sn )
-            super.visit(sn);
+    /**
+     * Get the overloads of a function of a plugin, as a plugin include
+     * resolves to. Factories and operators are not resolved.
+     *
+     * @param spec
+     * @param name
+     */
+    public static List<MethodDecl> functions(PluginSpec spec, String name) {
+        return findMethods(spec.functions(), name);
     }
 
-    @Override
-    public void visitInclude(IncludeNode node) {
-        var source = node.source.getText();
-        if( !source.startsWith("plugin/") )
-            return;
-        var pluginName = source.split("/")[1];
-        var spec = plugins.get(pluginName);
-        if( spec == null ) {
-            if( plugins.isPending(pluginName) )
-                return;
-            addError("Plugin '" + pluginName + "' does not exist or is not specified in the configuration file", node);
-            return;
-        }
-        for( var entry : node.entries ) {
-            var entryName = entry.name;
-            var functions = findMethods(spec.functions(), entryName);
-            if( functions.size() == 1 ) {
-                entry.setTarget(functions.get(0));
+    /**
+     * Check the plugin includes of the script and return the problems,
+     * as warnings, since they depend on the plugin registry.
+     */
+    public List<EntryDiagnostic> visit() {
+        var result = new ArrayList<EntryDiagnostic>();
+        for( var decl : module.root().decls() ) {
+            if( !(decl instanceof Decl.Include node) || node.source() == null )
+                continue;
+            var pluginName = pluginName(node.source().value());
+            if( pluginName == null )
+                continue;
+            var spec = plugins.get(pluginName);
+            if( spec == null ) {
+                if( plugins.isPending(pluginName) )
+                    continue;
+                result.add(EntryDiagnostic.of(Severity.WARNING, "Plugin '" + pluginName + "' does not exist or is not specified in the configuration file", node.span()));
                 continue;
             }
-            if( functions.size() > 1 ) {
-                // an include can only have one target, so overloads are resolved
-                // per call by PluginCallVisitor
-                var target = new FunctionNode(entry.getNameOrAlias());
-                target.setSynthetic(true);
-                target.putNodeMetaData(ASTNodeMarker.METHOD_OVERLOADS, functions);
-                entry.setTarget(target);
-                continue;
+            for( var entry : node.names() ) {
+                var entryName = entry.name().text();
+                if( entry.name().isMissing() )
+                    continue;
+                if( !findMethods(spec.functions(), entryName).isEmpty() )
+                    continue;
+                if( !findMethods(spec.factories(), entryName).isEmpty() )
+                    continue;
+                if( !findMethods(spec.operators(), entryName).isEmpty() )
+                    continue;
+                result.add(EntryDiagnostic.of(Severity.WARNING, "Included name '" + entryName + "' is not defined in plugin '" + pluginName + "'", node.span()));
             }
-            if( !findMethods(spec.factories(), entryName).isEmpty() )
-                continue;
-            if( !findMethods(spec.operators(), entryName).isEmpty() )
-                continue;
-            addError("Included name '" + entryName + "' is not defined in plugin '" + pluginName + "'", node);
         }
+        return result;
     }
 
-    private static List<MethodNode> findMethods(List<MethodNode> methods, String name) {
+    private static List<MethodDecl> findMethods(List<MethodDecl> methods, String name) {
         return methods.stream()
-            .filter(mn -> mn.getName().equals(name))
+            .filter(mn -> mn.name().equals(name))
             .toList();
     }
 
-    @Override
-    public void addError(String message, ASTNode node) {
-        var cause = new ResolveIncludeError(message, node);
-        var errorMessage = new SyntaxErrorMessage(cause, sourceUnit);
-        sourceUnit.getErrorCollector().addErrorAndContinue(errorMessage);
-    }
-
-    private class ResolveIncludeError extends SyntaxException implements PhaseAware, SeverityAware {
-
-        public ResolveIncludeError(String message, ASTNode node) {
-            super(message, node);
-        }
-
-        @Override
-        public int getPhase() {
-            return Phases.INCLUDE_RESOLUTION;
-        }
-
-        @Override
-        public boolean isSoftError() {
-            return true;
-        }
-    }
 }

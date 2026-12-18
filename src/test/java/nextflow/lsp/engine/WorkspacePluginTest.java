@@ -22,6 +22,7 @@ import java.util.Map;
 
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
+import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -70,6 +71,29 @@ class WorkspacePluginTest {
         server.settle();
         assertThat(server.messages("main.nf")).containsExactly(NOT_DEFINED);
         assertThat(registry.fetches).containsExactly("nf-schema@2.7.3");
+    }
+
+    @Test
+    void reportPluginIncludeProblemsAsWarnings() {
+        var registry = new FixtureRegistry();
+        var server = start(registry);
+        server.write("nextflow.config", SCHEMA_CONFIG);
+        server.write("main.nf", SCRIPT + "include { foo } from 'plugin/nf-missing'\n");
+        server.settle();
+        assertThat(server.diagnostics("main.nf")).hasSize(2)
+            .allMatch(d -> d.getSeverity() == DiagnosticSeverity.Warning);
+    }
+
+    @Test
+    void declarePluginsFromConfigWithSyntaxErrorsButReportOnlyTheSyntaxErrors() {
+        var registry = new FixtureRegistry();
+        var server = start(registry);
+        server.write("nextflow.config", SCHEMA_CONFIG + "wokDir = 'work'\nprocess {\n");
+        server.write("main.nf", SCRIPT);
+        server.settle();
+        assertThat(server.messages("nextflow.config")).isNotEmpty()
+            .noneMatch(m -> m.startsWith("Unrecognized config option"));
+        assertThat(server.messages("main.nf")).containsExactly(NOT_DEFINED);
     }
 
     @Test

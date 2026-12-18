@@ -15,157 +15,199 @@
  */
 package nextflow.lsp.services.script.dag;
 
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.HashMap;
+import java.net.URI;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.Stack;
 import java.util.stream.Collectors;
 
-import groovy.lang.Tuple3;
-import nextflow.lsp.ast.ScriptView;
-import nextflow.script.ast.ASTNodeMarker;
-import nextflow.script.ast.AssignmentExpression;
-import nextflow.script.ast.ProcessNode;
-import nextflow.script.ast.ProcessNodeV1;
-import nextflow.script.ast.ProcessNodeV2;
-import nextflow.script.ast.ScriptNode;
-import nextflow.script.ast.ScriptVisitorSupport;
-import nextflow.script.ast.WorkflowNode;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.MethodNode;
-import org.codehaus.groovy.ast.expr.BinaryExpression;
-import org.codehaus.groovy.ast.expr.ClosureExpression;
-import org.codehaus.groovy.ast.expr.DeclarationExpression;
-import org.codehaus.groovy.ast.expr.Expression;
-import org.codehaus.groovy.ast.expr.MethodCallExpression;
-import org.codehaus.groovy.ast.expr.PropertyExpression;
-import org.codehaus.groovy.ast.expr.TernaryExpression;
-import org.codehaus.groovy.ast.expr.TupleExpression;
-import org.codehaus.groovy.ast.expr.VariableExpression;
-import org.codehaus.groovy.ast.stmt.ExpressionStatement;
-import org.codehaus.groovy.ast.stmt.IfStatement;
-import org.codehaus.groovy.ast.stmt.Statement;
-import org.codehaus.groovy.control.SourceUnit;
-import org.codehaus.groovy.syntax.Types;
-
-import static nextflow.script.ast.ASTUtils.*;
-import static org.codehaus.groovy.ast.tools.GeneralUtils.*;
+import nextflow.lang.ast.Arg;
+import nextflow.lang.ast.Block;
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Directive;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Param;
+import nextflow.lang.ast.Section;
+import nextflow.lang.ast.Stmt;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.resolve.Symbol;
 
 /**
+ * Build the dataflow graph of a workflow.
+ *
+ * Variables are tracked by name, with the block scoping of
+ * {@link VariableContext}. Closures are skipped, since they
+ * cannot contain dataflow logic.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  * @author Erik Danielsson <danielsson.erik.0@gmail.com>
  */
-public class DataflowVisitor extends ScriptVisitorSupport {
+public class DataflowVisitor {
 
-    private SourceUnit sourceUnit;
+    private URI uri;
 
-    private ScriptView ast;
+    private Resolution resolution;
 
     private boolean verbose;
-
-    private Map<String,Graph> graphs = new HashMap<>();
 
     private Stack<Set<Node>> stackPreds = new Stack<>();
 
     private VariableContext vc = new VariableContext();
 
-    public DataflowVisitor(SourceUnit sourceUnit, ScriptView ast, boolean verbose) {
-        this.sourceUnit = sourceUnit;
-        this.ast = ast;
+    private Graph current;
+
+    private boolean inEntry;
+
+    /**
+     * @param uri the file of the workflow
+     * @param resolution the resolved names of the file
+     * @param verbose
+     */
+    public DataflowVisitor(URI uri, Resolution resolution, boolean verbose) {
+        this.uri = uri;
+        this.resolution = resolution;
         this.verbose = verbose;
 
         stackPreds.push(new HashSet<>());
     }
 
-    @Override
-    protected SourceUnit getSourceUnit() {
-        return sourceUnit;
-    }
-
-    public void visit() {
-        var moduleNode = sourceUnit.getAST();
-        if( !(moduleNode instanceof ScriptNode sn) )
-            return;
-        for( var wn : sn.getWorkflows() )
-            visitWorkflow(wn);
-    }
-
-    public Graph getGraph(String name) {
-        return graphs.get(name);
-    }
-
-    // script declarations
-
-    private Graph current;
-
-    private boolean inEntry;
-
-    @Override
-    public void visitWorkflow(WorkflowNode node) {
+    /**
+     * Build the graph of a named or entry workflow.
+     *
+     * @param decl
+     */
+    public Graph visitWorkflow(Decl decl) {
         current = new Graph();
-        inEntry = node.isEntry();
-        var name = node.isEntry() ? "<entry>" : node.getName();
-        visitWorkflowTakes(node, current.inputs);
-        visit(node.main);
-        var outputs = node.isEntry() ? node.publishers : node.emits;
-        visitWorkflowOutputs(outputs, current.outputs);
-        graphs.put(name, current);
+        if( decl instanceof Decl.Workflow wn ) {
+            if( wn.take() != null )
+                visitWorkflowTakes(wn.take().params(), current.inputs);
+            if( wn.main() != null )
+                visitBlock(wn.main().body());
+            if( wn.emit() instanceof Section.EmitValue ev )
+                visitWorkflowOutput(ev.value(), current.outputs);
+            else if( wn.emit() instanceof Section.EmitNamed en )
+                visitWorkflowOutputs(en.outputs(), current.outputs);
+        }
+        else if( decl instanceof Decl.UnnamedWorkflow wn ) {
+            inEntry = true;
+            if( wn.main() != null )
+                visitBlock(wn.main().body());
+            if( wn.publish() != null )
+                visitWorkflowOutputs(wn.publish().outputs(), current.outputs);
+        }
+        var result = current;
         inEntry = false;
         current = null;
+        return result;
     }
 
-    private void visitWorkflowTakes(WorkflowNode node, Map<String,Node> result) {
-        for( var take : node.getParameters() ) {
-            var name = take.getName();
-            var dn = addNode(name, Node.Type.NAME, take);
+    private void visitWorkflowTakes(List<Param> takes, Map<String,Node> result) {
+        for( var take : takes ) {
+            var name = take.name().text();
+            var dn = addNode(name, Node.Type.NAME, uri);
             dn.verbose = false;
             vc.putSymbol(name, dn);
             result.put(name, dn);
         }
     }
 
-    private void visitWorkflowOutputs(Statement outputs, Map<String,Node> result) {
-        for( var stmt : asBlockStatements(outputs) ) {
-            var emit = ((ExpressionStatement) stmt).getExpression();
-            String name;
-            if( emit instanceof VariableExpression ve ) {
-                name = ve.getName();
-            }
-            else if( emit instanceof AssignmentExpression assign ) {
-                var target = (VariableExpression) assign.getLeftExpression();
-                name = target.getName();
-                visit(emit);
-            }
-            else {
-                name = "$out";
-                visit(new AssignmentExpression(varX(name), emit));
-            }
-            var dn = getSymbol(name);
-            if( dn != null )
-                dn.verbose = false;
-            else
-                System.err.println("missing output: " + name);
-            result.put(name, dn);
+    private void visitWorkflowOutput(Expr emit, Map<String,Node> result) {
+        String name;
+        if( emit instanceof Expr.Ident ve ) {
+            name = ve.name();
         }
+        else {
+            name = "$out";
+            visitAssignment(Set.of(name), emit, false);
+        }
+        putOutput(name, result);
+    }
+
+    private void visitWorkflowOutputs(List<Param> outputs, Map<String,Node> result) {
+        for( var output : outputs ) {
+            var name = output.name().text();
+            if( !isBareName(output) )
+                visitAssignment(Set.of(name), output.value(), false);
+            putOutput(name, result);
+        }
+    }
+
+    /**
+     * Check whether a named output is written as a bare name, which
+     * refers to the variable of that name.
+     *
+     * @param output
+     */
+    private static boolean isBareName(Param output) {
+        return output.value() instanceof Expr.Ident ident
+            && ident.span().equals(output.name().span());
+    }
+
+    private void putOutput(String name, Map<String,Node> result) {
+        var dn = getSymbol(name);
+        if( dn == null ) {
+            System.err.println("missing output: " + name);
+            return;
+        }
+        dn.verbose = false;
+        result.put(name, dn);
     }
 
     // statements
 
-    @Override
-    public void visitIfElse(IfStatement node) {
+    private void visitBlock(Block block) {
+        for( var stmt : block.stmts() )
+            visitStmt(stmt);
+    }
+
+    private void visitStmt(Stmt stmt) {
+        // TODO(java21): pattern switch
+        if( stmt instanceof Stmt.ExprStmt s )
+            visitExpr(s.expr());
+        else if( stmt instanceof Stmt.VarDecl s )
+            visitVarDecl(s);
+        else if( stmt instanceof Stmt.Assign s )
+            visitAssignment(getAssignmentTargets(s.target()), s.value(), false);
+        else if( stmt instanceof Stmt.MultiAssign s )
+            visitAssignment(s.targets().stream().map(Expr.Ident::name).collect(Collectors.toSet()), s.value(), false);
+        else if( stmt instanceof Stmt.If s )
+            visitIfElse(s);
+        else if( stmt instanceof Stmt.Return s )
+            visitExpr(s.value());
+        else if( stmt instanceof Stmt.Throw s )
+            visitExpr(s.value());
+        else if( stmt instanceof Stmt.Assert s ) {
+            visitExpr(s.cond());
+            visitExpr(s.message());
+        }
+        else if( stmt instanceof Stmt.Try s ) {
+            visitBlock(s.body());
+            for( var c : s.catches() )
+                visitBlock(c.body());
+        }
+        else if( stmt instanceof Stmt.Labeled s )
+            visitStmt(s.stmt());
+    }
+
+    private void visitVarDecl(Stmt.VarDecl node) {
+        var names = node.tuple()
+            ? node.names().stream().map(p -> p.name().text()).collect(Collectors.toSet())
+            : Set.of(node.names().get(0).name().text());
+        visitAssignment(names, node.init(), true);
+    }
+
+    private void visitIfElse(Stmt.If node) {
         // visit the conditional expression
-        var controlPreds = visitWithPreds(node.getBooleanExpression());
+        var controlPreds = visitWithPreds(node.cond());
         var controlDn = current.addNode("", Node.Type.CONTROL, null, controlPreds);
 
         // visit the if branch
         vc.pushScope();
         current.pushSubgraph(controlDn);
-        visitWithPreds(node.getIfBlock());
+        visitWithPreds(node.then());
         var ifSubgraph = current.popSubgraph();
         var ifScope = vc.popScope();
 
@@ -173,10 +215,10 @@ public class DataflowVisitor extends ScriptVisitorSupport {
         Subgraph elseSubgraph;
         Map<String,Variable> elseScope;
 
-        if( !node.getElseBlock().isEmpty() ) {
+        if( !isEmpty(node.orElse()) ) {
             vc.pushScope();
             current.pushSubgraph(controlDn);
-            visitWithPreds(node.getElseBlock());
+            visitWithPreds(node.orElse());
             elseSubgraph = current.popSubgraph();
             elseScope = vc.popScope();
         }
@@ -207,117 +249,185 @@ public class DataflowVisitor extends ScriptVisitorSupport {
         }
     }
 
-    // expressions
-
-    @Override
-    public void visitMethodCallExpression(MethodCallExpression node) {
-        var name = node.getMethodAsString();
-        if( "set".equals(name) && !node.isImplicitThis() ) {
-            var code = asDslBlock(node, 1);
-            if( code != null && !code.getStatements().isEmpty() ) {
-                var target = asVarX(code.getStatements().get(0));
-                if( target != null ) {
-                    visit(new AssignmentExpression(target, node.getObjectExpression()));
-                    return;
-                }
-            }
-        }
-
-        var defNode = (MethodNode) node.getNodeMetaData(ASTNodeMarker.METHOD_TARGET);
-        if( defNode instanceof WorkflowNode || defNode instanceof ProcessNode ) {
-            var preds = visitWithPreds(node.getArguments());
-            var dn = addNode(name, Node.Type.OPERATOR, defNode, preds);
-            vc.putSymbol(name, dn);
-            return;
-        }
-
-        super.visitMethodCallExpression(node);
+    private static boolean isEmpty(Stmt.ElseBranch node) {
+        return node == null || (node instanceof Block b && b.stmts().isEmpty());
     }
 
-    @Override
-    public void visitBinaryExpression(BinaryExpression node) {
-        if( node instanceof AssignmentExpression ) {
-            visitAssignment(node, false);
-            return;
-        }
-        if( node.getOperation().getType() == Types.PIPE ) {
-            visitPipeline(node);
-            return;
-        }
-
-        super.visitBinaryExpression(node);
-    }
-
-    private void visitAssignment(BinaryExpression node, boolean isLocal) {
-        var preds = visitWithPreds(node.getRightExpression());
-        var targets = getAssignmentTargets(node.getLeftExpression());
+    private void visitAssignment(Set<String> targets, Expr value, boolean isLocal) {
+        var preds = visitWithPreds(value);
         for( var name : targets ) {
             var dn = addNode(name, Node.Type.NAME, null, preds);
             vc.putSymbol(name, dn, isLocal);
         }
     }
 
-    private Set<String> getAssignmentTargets(Expression node) {
-        // e.g. (x, y, z) = xyz
-        if( node instanceof TupleExpression te ) {
-            return te.getExpressions().stream()
-                .map(el -> getAssignmentTarget(el).getName())
-                .collect(Collectors.toSet());
-        }
-        else {
-            return Set.of(getAssignmentTarget(node).getName());
-        }
+    private static Set<String> getAssignmentTargets(Expr node) {
+        var target = getAssignmentTarget(node);
+        return target != null ? Set.of(target.name()) : Set.of();
     }
 
-    private VariableExpression getAssignmentTarget(Expression node) {
+    private static Expr.Ident getAssignmentTarget(Expr node) {
         // e.g. v = 123
-        if( node instanceof VariableExpression ve )
+        if( node instanceof Expr.Ident ve )
             return ve;
         // e.g. obj.prop = 123
-        if( node instanceof PropertyExpression pe )
-            return getAssignmentTarget(pe.getObjectExpression());
+        if( node instanceof Expr.Property pe )
+            return getAssignmentTarget(pe.receiver());
         // e.g. list[1] = 123 OR map['a'] = 123
-        if( node instanceof BinaryExpression be && be.getOperation().getType() == Types.LEFT_SQUARE_BRACKET )
-            return getAssignmentTarget(be.getLeftExpression());
+        if( node instanceof Expr.Index ie )
+            return getAssignmentTarget(ie.receiver());
         return null;
     }
 
-    private void visitPipeline(BinaryExpression node) {
-        var lhs = node.getLeftExpression();
-        var rhs = node.getRightExpression();
+    // expressions
+
+    private void visitExpr(Expr node) {
+        if( node == null )
+            return;
+        // TODO(java21): pattern switch
+        if( node instanceof Expr.Call call )
+            visitCall(call);
+        else if( node instanceof Expr.Property pe )
+            visitProperty(pe);
+        else if( node instanceof Expr.Ident ve )
+            visitIdent(ve);
+        else if( node instanceof Expr.Binary be )
+            visitBinary(be);
+        else if( node instanceof Expr.Ternary te )
+            visitTernary(te.cond(), te.then(), te.orElse());
+        else if( node instanceof Expr.Closure ) {
+            // skip closures since they can't contain dataflow logic
+        }
+        else if( node instanceof Expr.Invoke ie ) {
+            visitExpr(ie.target());
+            visitArgs(ie.args());
+        }
+        else if( node instanceof Expr.Paren pe )
+            visitExpr(pe.expr());
+        else if( node instanceof Expr.ListLit le )
+            le.elements().forEach(this::visitExpr);
+        else if( node instanceof Expr.MapLit me ) {
+            for( var entry : me.entries() ) {
+                visitExpr(entry.key());
+                visitExpr(entry.value());
+            }
+        }
+        else if( node instanceof Expr.InterpStr se ) {
+            for( var part : se.parts() ) {
+                if( part instanceof Expr.Interp interp )
+                    visitExpr(interp.expr());
+            }
+        }
+        else if( node instanceof Expr.Index ie ) {
+            visitExpr(ie.receiver());
+            visitExpr(ie.index());
+        }
+        else if( node instanceof Expr.Unary ue )
+            visitExpr(ue.operand());
+        else if( node instanceof Expr.Cast ce )
+            visitExpr(ce.expr());
+        else if( node instanceof Expr.InstanceOf ie )
+            visitExpr(ie.expr());
+        else if( node instanceof Expr.New ne )
+            visitArgs(ne.args());
+    }
+
+    /**
+     * Visit the arguments of a call, named arguments first (as the
+     * former Groovy AST ordered them).
+     *
+     * @param args
+     */
+    private void visitArgs(List<Arg> args) {
+        for( var arg : args ) {
+            if( arg instanceof Expr.NamedArg na )
+                visitExpr(na.value());
+        }
+        for( var arg : args ) {
+            if( arg instanceof Expr expr )
+                visitExpr(expr);
+        }
+    }
+
+    private void visitCall(Expr.Call node) {
+        var name = node.name().text();
+        if( "set".equals(name) && node.receiver() != null ) {
+            var target = setTarget(node);
+            if( target != null ) {
+                visitAssignment(Set.of(target.name()), node.receiver(), false);
+                return;
+            }
+        }
+
+        if( node.receiver() == null && isCallable(resolution.refs().get(node)) ) {
+            var preds = visitWithPreds(node.args());
+            var dn = addNode(name, Node.Type.OPERATOR, uriOf(resolution.refs().get(node)), preds);
+            vc.putSymbol(name, dn);
+            return;
+        }
+
+        visitExpr(node.receiver());
+        visitArgs(node.args());
+    }
+
+    /**
+     * Get the variable assigned by `set { v }`, or null.
+     *
+     * @param node
+     */
+    private static Expr.Ident setTarget(Expr.Call node) {
+        Expr.Closure code = null;
+        if( node.trailing() != null && node.args().isEmpty() )
+            code = node.trailing();
+        else if( node.trailing() == null && node.args().size() == 1 && node.args().get(0) instanceof Expr.Closure c )
+            code = c;
+        if( code == null || code.body().stmts().isEmpty() )
+            return null;
+        return code.body().stmts().get(0) instanceof Stmt.ExprStmt es && es.expr() instanceof Expr.Ident ve
+            ? ve
+            : null;
+    }
+
+    private void visitBinary(Expr.Binary node) {
+        if( node.op() == Expr.BinaryOp.BIT_OR ) {
+            visitPipeline(node);
+            return;
+        }
+        visitExpr(node.left());
+        visitExpr(node.right());
+    }
+
+    private void visitPipeline(Expr.Binary node) {
+        var lhs = node.left();
+        var rhs = node.right();
 
         // x | f => f(x)
-        if( rhs instanceof VariableExpression ve ) {
-            var defNode = asMethodVariable(ve.getAccessedVariable());
-            if( defNode instanceof WorkflowNode || defNode instanceof ProcessNode ) {
-                var label = ve.getName();
+        if( rhs instanceof Expr.Ident ve ) {
+            var symbol = resolution.refs().get(ve);
+            if( isCallable(symbol) ) {
+                var label = ve.name();
                 var preds = visitWithPreds(lhs);
-                var dn = addNode(label, Node.Type.OPERATOR, defNode, preds);
+                var dn = addNode(label, Node.Type.OPERATOR, uriOf(symbol), preds);
                 vc.putSymbol(label, dn);
                 return;
             }
         }
 
-        super.visitBinaryExpression(node);
+        visitExpr(lhs);
+        visitExpr(rhs);
     }
 
-    @Override
-    public void visitDeclarationExpression(DeclarationExpression node) {
-        visitAssignment(node, true);
-    }
-
-    @Override
-    public void visitTernaryExpression(TernaryExpression node) {
-        var controlPreds = visitWithPreds(node.getBooleanExpression());
+    private void visitTernary(Expr cond, Expr then, Expr orElse) {
+        var controlPreds = visitWithPreds(cond);
         var controlDn = current.addNode("", Node.Type.CONTROL, null, controlPreds);
 
         current.pushSubgraph(controlDn);
-        var truePreds = visitWithPreds(node.getTrueExpression());
+        var truePreds = visitWithPreds(then);
         var trueSubgraph = current.popSubgraph();
         currentPreds().addAll(truePreds);
 
         current.pushSubgraph(controlDn);
-        var falsePreds = visitWithPreds(node.getFalseExpression());
+        var falsePreds = visitWithPreds(orElse);
         var falseSubgraph = current.popSubgraph();
         currentPreds().addAll(falsePreds);
 
@@ -328,15 +438,9 @@ public class DataflowVisitor extends ScriptVisitorSupport {
         }
     }
 
-    @Override
-    public void visitClosureExpression(ClosureExpression node) {
-        // skip closures since they can't contain dataflow logic
-    }
-
-    @Override
-    public void visitPropertyExpression(PropertyExpression node) {
+    private void visitProperty(Expr.Property node) {
         if( isEntryParam(node) ) {
-            var name = node.getPropertyAsString();
+            var name = node.name().text();
             if( !current.inputs.containsKey(name) )
                 current.inputs.put(name, addNode(name, Node.Type.NAME, null));
             var dn = current.inputs.get(name);
@@ -345,142 +449,121 @@ public class DataflowVisitor extends ScriptVisitorSupport {
             return;
         }
 
-        var result = asMethodOutput(node);
-        if( result != null ) {
-            var mn = result.getV1();
-            var label = result.getV2();
-            var propName = result.getV3();
-            if( mn instanceof ProcessNodeV2 pn ) {
-                visitProcessOut(pn, label, propName);
-                return;
-            }
-            if( mn instanceof ProcessNodeV1 pn ) {
-                visitProcessOut(pn, label, propName);
-                return;
-            }
-            if( mn instanceof WorkflowNode wn ) {
-                visitWorkflowOut(wn, label, propName);
-                return;
-            }
-        }
+        if( visitMethodOutput(node) )
+            return;
 
-        super.visitPropertyExpression(node);
+        visitExpr(node.receiver());
     }
 
-    private boolean isEntryParam(PropertyExpression node) {
-        return inEntry && node.getObjectExpression() instanceof VariableExpression ve && "params".equals(ve.getName());
+    private boolean isEntryParam(Expr.Property node) {
+        return inEntry && node.receiver() instanceof Expr.Ident ve && "params".equals(ve.name());
     }
 
-    private Tuple3<MethodNode,String,String> asMethodOutput(PropertyExpression node) {
+    /**
+     * Visit the output of a process or workflow call, e.g. `PROC.out.foo`
+     * or `PROC.out`, and return true, or return false for any other
+     * property.
+     *
+     * @param node
+     */
+    private boolean visitMethodOutput(Expr.Property node) {
+        Expr.Ident target = null;
+        String propName = null;
         // named output e.g. PROC.out.foo
-        if( node.getObjectExpression() instanceof PropertyExpression pe ) {
-            if( pe.getObjectExpression() instanceof VariableExpression ve && "out".equals(pe.getPropertyAsString()) ) {
-                var mn = asMethodVariable(ve.getAccessedVariable());
-                if( mn != null )
-                    return new Tuple3(mn, ve.getName(), node.getPropertyAsString());
+        if( node.receiver() instanceof Expr.Property pe ) {
+            if( pe.receiver() instanceof Expr.Ident ve && "out".equals(pe.name().text()) ) {
+                target = ve;
+                propName = node.name().text();
             }
         }
         // single output e.g. PROC.out
-        else if( node.getObjectExpression() instanceof VariableExpression ve && "out".equals(node.getPropertyAsString()) ) {
-            var mn = asMethodVariable(ve.getAccessedVariable());
-            if( mn != null )
-                return new Tuple3(mn, ve.getName(), null);
+        else if( node.receiver() instanceof Expr.Ident ve && "out".equals(node.name().text()) ) {
+            target = ve;
         }
-        return null;
+        if( target == null )
+            return false;
+
+        var symbol = resolution.refs().get(target);
+        if( !isCallable(symbol) )
+            return false;
+
+        var label = target.name();
+        if( propName == null || outputNames(symbol).contains(propName) )
+            addOperatorPred(label, uriOf(symbol));
+        return true;
     }
 
-    private void visitProcessOut(ProcessNodeV2 process, String label, String propName) {
-        if( propName == null ) {
-            addOperatorPred(label, process);
-            return;
+    /**
+     * Get the names of the outputs of a process or workflow.
+     *
+     * @param symbol
+     */
+    private static List<String> outputNames(Symbol symbol) {
+        var result = new ArrayList<String>();
+        var decl = symbol instanceof Symbol.TopLevel tl ? tl.decl() : null;
+        if( decl instanceof Decl.Process pn ) {
+            if( pn.output() instanceof Section.OutputValue ov && ov.value() instanceof Expr.Ident ve )
+                result.add(ve.name());
+            else if( pn.output() instanceof Section.OutputNamed on )
+                on.outputs().forEach(p -> result.add(p.name().text()));
+            else if( pn.output() instanceof Section.OutputLegacy ol )
+                ol.outputs().forEach(d -> addEmitName(d, result));
         }
-        asBlockStatements(process.outputs).stream()
-            .map(stmt -> ((ExpressionStatement) stmt).getExpression())
-            .filter((output) -> {
-                var outputName = typedOutputName(output);
-                return propName.equals(outputName);
-            })
-            .findFirst()
-            .ifPresent((call) -> {
-                addOperatorPred(label, process);
-            });
+        else if( decl instanceof Decl.Workflow wn ) {
+            if( wn.emit() instanceof Section.EmitValue ev && ev.value() instanceof Expr.Ident ve )
+                result.add(ve.name());
+            else if( wn.emit() instanceof Section.EmitNamed en )
+                en.outputs().forEach(p -> result.add(p.name().text()));
+        }
+        return result;
     }
 
-    private void visitProcessOut(ProcessNodeV1 process, String label, String propName) {
-        if( propName == null ) {
-            addOperatorPred(label, process);
-            return;
+    private static void addEmitName(Directive output, List<String> result) {
+        for( var arg : output.args() ) {
+            if( arg instanceof Expr.NamedArg na && "emit".equals(na.name().text()) && na.value() instanceof Expr.Ident ve ) {
+                result.add(ve.name());
+                return;
+            }
         }
-        asDirectives(process.outputs)
-            .filter((call) -> {
-                var emitName = processEmitName(call);
-                return propName.equals(emitName);
-            })
-            .findFirst()
-            .ifPresent((call) -> {
-                addOperatorPred(label, process);
-            });
     }
 
-    private String processEmitName(MethodCallExpression output) {
-        return Optional.of(output)
-            .flatMap(call -> Optional.ofNullable(asNamedArgs(call)))
-            .flatMap(namedArgs ->
-                namedArgs.stream()
-                    .filter(entry -> "emit".equals(entry.getKeyExpression().getText()))
-                    .findFirst()
-            )
-            .flatMap(entry -> Optional.ofNullable(
-                entry.getValueExpression() instanceof VariableExpression ve ? ve.getName() : null
-            ))
-            .orElse(null);
-    }
-
-    private void visitWorkflowOut(WorkflowNode workflow, String label, String propName) {
-        if( propName == null ) {
-            addOperatorPred(label, workflow);
-            return;
-        }
-        asBlockStatements(workflow.emits).stream()
-            .map(stmt -> ((ExpressionStatement) stmt).getExpression())
-            .filter((emit) -> {
-                var emitName = typedOutputName(emit);
-                return propName.equals(emitName);
-            })
-            .findFirst()
-            .ifPresent((call) -> {
-                addOperatorPred(label, workflow);
-            });
-    }
-
-    private String typedOutputName(Expression emit) {
-        if( emit instanceof VariableExpression ve ) {
-            return ve.getName();
-        }
-        else if( emit instanceof AssignmentExpression assign ) {
-            var target = (VariableExpression) assign.getLeftExpression();
-            return target.getName();
-        }
-        return null;
-    }
-
-    private void addOperatorPred(String label, ASTNode an) {
+    private void addOperatorPred(String label, URI uri) {
         var dn = getSymbol(label);
         if( dn != null )
             currentPreds().add(dn);
         else
-            vc.putSymbol(label, addNode(label, Node.Type.OPERATOR, an));
+            vc.putSymbol(label, addNode(label, Node.Type.OPERATOR, uri));
     }
 
-    @Override
-    public void visitVariableExpression(VariableExpression node) {
-        var name = node.getName();
-        var dn = getSymbol(name);
+    private void visitIdent(Expr.Ident node) {
+        var dn = getSymbol(node.name());
         if( dn != null )
             currentPreds().add(dn);
     }
 
     // helpers
+
+    /**
+     * Check whether a symbol is a process or workflow, which is a node
+     * of the graph when it is called.
+     *
+     * @param symbol
+     */
+    private static boolean isCallable(Symbol symbol) {
+        if( symbol instanceof Symbol.TopLevel tl )
+            return tl.isProcess() || tl.isWorkflow();
+        if( symbol instanceof Symbol.PipelinePart pp )
+            return pp.isWorkflow();
+        return false;
+    }
+
+    private static URI uriOf(Symbol symbol) {
+        if( symbol instanceof Symbol.TopLevel tl )
+            return tl.module().uri();
+        if( symbol instanceof Symbol.PipelinePart pp )
+            return pp.module().uri();
+        return null;
+    }
 
     private Node getSymbol(String name) {
         var preds = vc.getSymbolPreds(name);
@@ -495,31 +578,36 @@ public class DataflowVisitor extends ScriptVisitorSupport {
         return stackPreds.peek();
     }
 
-    private Set<Node> visitWithPreds(ASTNode... nodes) {
-        return visitWithPreds(Arrays.asList(nodes));
-    }
-
-    private Set<Node> visitWithPreds(Collection<? extends ASTNode> nodes) {
-        // traverse a set of nodes and extract predecessor nodes
+    private Set<Node> visitWithPreds(Expr node) {
+        // traverse an expression and extract predecessor nodes
         stackPreds.push(new HashSet<>());
-
-        for( var node : nodes ) {
-            if( node != null )
-                node.visit(this);
-        }
-
+        visitExpr(node);
         return stackPreds.pop();
     }
 
-    private Node addNode(String label, Node.Type type, ASTNode an, Set<Node> preds) {
-        var uri = ast.getURI(an);
+    private Set<Node> visitWithPreds(List<Arg> args) {
+        stackPreds.push(new HashSet<>());
+        visitArgs(args);
+        return stackPreds.pop();
+    }
+
+    private Set<Node> visitWithPreds(Stmt.ElseBranch node) {
+        stackPreds.push(new HashSet<>());
+        if( node instanceof Block block )
+            visitBlock(block);
+        else if( node instanceof Stmt.If stmt )
+            visitIfElse(stmt);
+        return stackPreds.pop();
+    }
+
+    private Node addNode(String label, Node.Type type, URI uri, Set<Node> preds) {
         var dn = current.addNode(label, type, uri, preds);
         currentPreds().add(dn);
         return dn;
     }
 
-    private Node addNode(String label, Node.Type type, ASTNode an) {
-        return addNode(label, type, an, new HashSet<>());
+    private Node addNode(String label, Node.Type type, URI uri) {
+        return addNode(label, type, uri, new HashSet<>());
     }
 
 }

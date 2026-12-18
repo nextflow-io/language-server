@@ -17,74 +17,74 @@ package nextflow.lsp.util;
 
 import java.net.URI;
 
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.control.messages.WarningMessage;
-import org.codehaus.groovy.syntax.SyntaxException;
+import nextflow.lang.source.SourceFile;
+import nextflow.lang.source.Span;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 
 /**
- * Utility methods for mapping compiler data structures
- * to LSP data structures.
+ * Conversions between nf-lang source offsets and LSP positions,
+ * which count characters in UTF-16 code units, like source offsets.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
 public class LanguageServerUtils {
 
-    public static int groovyToLspLine(int groovyLine) {
-        return groovyLine != -1 ? groovyLine - 1 : -1;
+    /**
+     * Get the position of an offset in a source file.
+     *
+     * @param source
+     * @param offset
+     */
+    public static Position toPosition(SourceFile source, int offset) {
+        var clamped = Math.max(0, Math.min(offset, source.text().length()));
+        var line = source.line(clamped);
+        return new Position(line - 1, clamped - source.lineStart(line));
     }
 
-    public static int groovyToLspCharacter(int groovyColumn) {
-        return groovyColumn > 0 ? groovyColumn - 1 : 0;
+    /**
+     * Get the offset of a position in a source file. A character past
+     * the end of its line maps to the line end, and a line past the
+     * last line maps to the end of the text.
+     *
+     * @param source
+     * @param position
+     */
+    public static int toOffset(SourceFile source, Position position) {
+        var line = Math.max(0, position.getLine()) + 1;
+        if( line > source.lineCount() )
+            return source.text().length();
+        var start = source.lineStart(line);
+        var end = source.lineEnd(line);
+        var character = Math.max(0, position.getCharacter());
+        return character < end - start ? start + character : end;
     }
 
-    public static Position groovyToLspPosition(int groovyLine, int groovyColumn) {
-        int lspLine = groovyToLspLine(groovyLine);
-        if( lspLine == -1 )
+    /**
+     * Get the range of a span in a source file, or null if the span
+     * is {@link Span#NONE}.
+     *
+     * @param source
+     * @param span
+     */
+    public static Range toRange(SourceFile source, Span span) {
+        if( span == null || span.isNone() )
             return null;
-        return new Position(
-                lspLine,
-                groovyToLspCharacter(groovyColumn));
+        return new Range(toPosition(source, span.start()), toPosition(source, span.end()));
     }
 
-    public static Range errorToRange(SyntaxException error) {
-        var start = groovyToLspPosition(error.getStartLine(), error.getStartColumn());
-        if( start == null )
-            return null;
-        var end = groovyToLspPosition(error.getEndLine(), error.getEndColumn());
-        if( end == null )
-            end = start;
-        return new Range(start, end);
-    }
-
-    public static Range warningToRange(WarningMessage warning) {
-        var token = warning.getContext().getRoot();
-        var start = groovyToLspPosition(token.getStartLine(), token.getStartColumn());
-        if( start == null )
-            return null;
-        var end = groovyToLspPosition(token.getStartLine(), token.getStartColumn() + token.getText().length());
-        if( end == null )
-            end = start;
-        return new Range(start, end);
-    }
-
-    public static Range astNodeToRange(ASTNode node) {
-        var start = groovyToLspPosition(node.getLineNumber(), node.getColumnNumber());
-        if( start == null )
-            return null;
-        var end = groovyToLspPosition(node.getLastLineNumber(), node.getLastColumnNumber());
-        if( end == null )
-            end = start;
-        return new Range(start, end);
-    }
-
-    public static Location astNodeToLocation(ASTNode node, URI uri) {
-        var range = astNodeToRange(node);
-        if( range == null )
-            return null;
-        return new Location(uri.toString(), range);
+    /**
+     * Get the location of a span in a file, or null if the span is
+     * {@link Span#NONE}.
+     *
+     * @param uri
+     * @param source
+     * @param span
+     */
+    public static Location toLocation(URI uri, SourceFile source, Span span) {
+        var range = toRange(source, span);
+        return range != null ? new Location(uri.toString(), range) : null;
     }
 
 }

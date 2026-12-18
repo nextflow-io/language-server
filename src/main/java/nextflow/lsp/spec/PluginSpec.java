@@ -15,19 +15,25 @@
  */
 package nextflow.lsp.spec;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-import groovy.json.JsonSlurper;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonParser;
 import nextflow.config.spec.SpecNode;
-import org.codehaus.groovy.ast.MethodNode;
+import nextflow.lang.types.MethodDecl;
 
+/**
+ * The definitions of a plugin release: its config scopes, and its
+ * factories, functions and operators as nf-lang methods.
+ *
+ * @author Ben Sherman <bentshermann@gmail.com>
+ */
 public record PluginSpec(
     Map<String,SpecNode> configScopes,
-    List<MethodNode> factories,
-    List<MethodNode> functions,
-    List<MethodNode> operators
+    List<MethodDecl> factories,
+    List<MethodDecl> functions,
+    List<MethodDecl> operators
 ) {
 
     /**
@@ -35,6 +41,7 @@ public record PluginSpec(
      * `spec.json`, or an empty spec if it is null or blank.
      *
      * @param specJson
+     * @throws RuntimeException if the spec is not valid
      */
     public static PluginSpec fromJson(String specJson) {
         var definitions = definitions(specJson);
@@ -46,11 +53,10 @@ public record PluginSpec(
         );
     }
 
-    private static List<Map> definitions(String specJson) {
+    private static JsonArray definitions(String specJson) {
         if( specJson == null || specJson.isBlank() )
-            return Collections.emptyList();
-        var spec = (Map) new JsonSlurper().parseText(specJson);
-        return (List<Map>) spec.get("definitions");
+            return new JsonArray();
+        return JsonParser.parseString(specJson).getAsJsonObject().getAsJsonArray("definitions");
     }
 
 }

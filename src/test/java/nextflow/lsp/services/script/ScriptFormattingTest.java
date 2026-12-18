@@ -21,14 +21,18 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.stream.Stream;
 
+import nextflow.lang.format.FormattingOptions;
 import nextflow.lsp.Golden;
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
-import nextflow.script.formatter.FormattingOptions;
+import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static nextflow.lsp.TestUtils.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -80,9 +84,8 @@ class ScriptFormattingTest {
                 Golden.check(Golden.sibling(input, ".formatted"), formatted);
 
                 server.changeVerbatim("main.nf", formatted);
-                var reformatted = formatting(server, uri, options);
-                if( !reformatted.isEmpty() )
-                    assertThat(reformatted.get(0).getNewText()).isEqualTo(formatted);
+                // formatted text is left unchanged, with no edit
+                assertThat(formatting(server, uri, options)).isEmpty();
             } finally {
                 server.close("main.nf");
             }
@@ -161,6 +164,54 @@ class ScriptFormattingTest {
         }
 
         assertThat(texts).isEqualTo(Collections.nCopies(3, expected));
+    }
+
+    /**
+     * The edit replaces the whole document, up to the end of the last
+     * line, with or without a trailing newline.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "workflow {\\n  x=1\\n}\\n       | 3 | 0",
+        "workflow {\\n  x=1\\n}          | 2 | 1",
+        "workflow {\\r\\n  x=1\\r\\n}\\r\\n | 3 | 0",
+        "workflow {\\r\\n  x=1\\r\\n}      | 2 | 1",
+    })
+    void replaceWholeDocument(String text, int endLine, int endCharacter) {
+        var server = TestServer.start();
+        server.openVerbatim("main.nf", text.replace("\\r", "\r").replace("\\n", "\n"));
+
+        var textEdits = formatting(server, getUri("main.nf"), new FormattingOptions(4, true));
+
+        assertThat(textEdits).hasSize(1);
+        assertThat(textEdits.get(0).getRange()).isEqualTo(new Range(new Position(0, 0), new Position(endLine, endCharacter)));
+        assertThat(textEdits.get(0).getNewText()).isEqualTo("workflow {\n    x = 1\n}\n");
+    }
+
+    @Test
+    void refuseToFormatScriptWithSyntaxErrors() {
+        var server = TestServer.start();
+        server.open("main.nf", "workflow {\n    x=1\n");
+
+        assertThat(formatting(server, getUri("main.nf"), new FormattingOptions(4, true))).isEmpty();
+    }
+
+    @Test
+    void formatScriptWithAnalysisErrors() {
+        var server = TestServer.start();
+
+        checkFormat(server,
+            """
+            workflow {
+                x=undefined_name
+            }
+            """,
+            """
+            workflow {
+                x = undefined_name
+            }
+            """
+        );
     }
 
 }

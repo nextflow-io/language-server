@@ -1,7 +1,7 @@
 /*
  * Copyright 2024-2025, Seqera Labs
  *
- * Licensed under the Apache License, Version 2.0 (the "License")
+ * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
@@ -17,19 +17,15 @@ package nextflow.lsp.services.config;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
-import nextflow.config.ast.ConfigIncludeNode;
-import nextflow.config.ast.ConfigNode;
-import nextflow.config.ast.ConfigVisitorSupport;
+import nextflow.lang.ast.ConfigStmt;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.resolve.ConfigResolver;
+import nextflow.lang.source.SourceFile;
 import nextflow.lsp.ast.ConfigView;
 import nextflow.lsp.services.LinkProvider;
-import nextflow.lsp.util.Includes;
-import nextflow.lsp.util.Logger;
 import nextflow.lsp.util.LanguageServerUtils;
-import org.codehaus.groovy.ast.expr.ConstantExpression;
-import org.codehaus.groovy.control.SourceUnit;
 import org.eclipse.lsp4j.DocumentLink;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 
@@ -40,8 +36,6 @@ import org.eclipse.lsp4j.TextDocumentIdentifier;
  */
 public class ConfigLinkProvider implements LinkProvider {
 
-    private static Logger log = Logger.getInstance();
-
     private ConfigView ast;
 
     public ConfigLinkProvider(ConfigView ast) {
@@ -50,60 +44,32 @@ public class ConfigLinkProvider implements LinkProvider {
 
     @Override
     public List<DocumentLink> documentLink(TextDocumentIdentifier textDocument) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing document links");
-            return Collections.emptyList();
-        }
-
         var uri = URI.create(textDocument.getUri());
-        if( !ast.hasAST(uri) )
-            return Collections.emptyList();
+        var root = ast.getConfigFile(uri);
+        if( root == null )
+            return List.of();
 
-        var sourceUnit = ast.getSourceUnit(uri);
-        var visitor = new ConfigLinkVisitor(sourceUnit);
-        visitor.visit();
-
-        return visitor.getLinks();
+        var result = new ArrayList<DocumentLink>();
+        addLinks(uri, ast.getSource(uri), root.stmts(), result);
+        return result;
     }
 
-}
-
-class ConfigLinkVisitor extends ConfigVisitorSupport {
-
-    private SourceUnit sourceUnit;
-
-    private URI uri;
-
-    private List<DocumentLink> links = new ArrayList<>();
-
-    public ConfigLinkVisitor(SourceUnit sourceUnit) {
-        this.sourceUnit = sourceUnit;
-        this.uri = sourceUnit.getSource().getURI();
+    private static void addLinks(URI uri, SourceFile source, List<ConfigStmt> stmts, List<DocumentLink> result) {
+        for( var stmt : stmts ) {
+            // TODO(java21): pattern switch
+            if( stmt instanceof ConfigStmt.Include include && include.path() instanceof Expr.StrLit path ) {
+                var target = ConfigResolver.includeUri(uri, path.value());
+                var range = LanguageServerUtils.toRange(source, path.span());
+                if( target != null && range != null )
+                    result.add(new DocumentLink(range, target.toString()));
+            }
+            else if( stmt instanceof ConfigStmt.Scope scope ) {
+                addLinks(uri, source, scope.body(), result);
+            }
+            else if( stmt instanceof ConfigStmt.Selector selector ) {
+                addLinks(uri, source, selector.body(), result);
+            }
+        }
     }
 
-    @Override
-    protected SourceUnit getSourceUnit() {
-        return sourceUnit;
-    }
-
-    public void visit() {
-        var moduleNode = sourceUnit.getAST();
-        if( moduleNode instanceof ConfigNode cn )
-            super.visit(cn);
-    }
-
-    @Override
-    public void visitConfigInclude(ConfigIncludeNode node) {
-        if( !(node.source instanceof ConstantExpression ce) )
-            return;
-        var source = ce.getText();
-        var range = LanguageServerUtils.astNodeToRange(node.source);
-        var target = Includes.configIncludeUri(uri, source);
-        if( target != null )
-            links.add(new DocumentLink(range, target.toString()));
-    }
-
-    public List<DocumentLink> getLinks() {
-        return links;
-    }
 }

@@ -17,7 +17,10 @@ package nextflow.lsp.ast;
 
 import java.net.URI;
 
-import nextflow.config.ast.ConfigNode;
+import nextflow.config.spec.SpecNode;
+import nextflow.lang.ast.ConfigFile;
+import nextflow.lang.resolve.ConfigModule;
+import nextflow.lang.types.Type;
 
 /**
  * Read-only view of the built config files of a project.
@@ -34,10 +37,33 @@ public interface ConfigView extends AstView {
     boolean hasIncludeErrors(URI uri);
 
     /**
+     * Get the parsed config file, or null if the file is unknown.
+     *
+     * @param uri
+     */
+    ConfigModule getConfigModule(URI uri);
+
+    /**
      * Get the AST of a config file, or null if the file is unknown.
      *
      * @param uri
      */
-    ConfigNode getConfigNode(URI uri);
+    ConfigFile getConfigFile(URI uri);
+
+    /**
+     * Get the config spec of a config file, with the config scopes of
+     * the plugins that it declares, or null if the file is unknown.
+     *
+     * @param uri
+     */
+    SpecNode.Scope getSpec(URI uri);
+
+    /**
+     * Get the params assigned by a config file, with their types (the
+     * unknown type for a dynamic param), or null if the file is unknown.
+     *
+     * @param uri
+     */
+    Type.RecordType getParams(URI uri);
 
 }

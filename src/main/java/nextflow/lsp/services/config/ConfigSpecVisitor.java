@@ -15,52 +15,29 @@
  */
 package nextflow.lsp.services.config;
 
-import java.lang.reflect.Modifier;
-import java.lang.reflect.ParameterizedType;
-import java.lang.reflect.Type;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Stack;
 import java.util.stream.Collectors;
 
-import nextflow.config.ast.ConfigApplyBlockNode;
-import nextflow.config.ast.ConfigAssignNode;
-import nextflow.config.ast.ConfigBlockNode;
-import nextflow.config.ast.ConfigNode;
-import nextflow.config.ast.ConfigVisitorSupport;
 import nextflow.config.spec.SpecNode;
+import nextflow.lang.ast.ConfigStmt;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Name;
+import nextflow.lang.diag.Severity;
+import nextflow.lang.resolve.ConfigModule;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.source.Span;
+import nextflow.lang.types.Assignability;
+import nextflow.lang.types.ConfigTypes;
+import nextflow.lang.types.Stdlib;
+import nextflow.lang.types.Type;
+import nextflow.lsp.ast.EntryDiagnostic;
 import nextflow.lsp.spec.ConfigSpecFactory;
 import nextflow.lsp.spec.PluginRef;
 import nextflow.lsp.spec.PluginSpec;
-import nextflow.script.ast.ASTNodeMarker;
-import nextflow.script.control.PhaseAware;
-import nextflow.script.control.Phases;
-import nextflow.script.control.ReturnStatementVisitor;
-import nextflow.script.control.TypeCheckingVisitor;
-import nextflow.script.types.ParamsMap;
-import nextflow.script.types.TypeCheckingUtils;
-import nextflow.script.dsl.Types;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.ClassHelper;
-import org.codehaus.groovy.ast.ClassNode;
-import org.codehaus.groovy.ast.CodeVisitorSupport;
-import org.codehaus.groovy.ast.FieldNode;
-import org.codehaus.groovy.ast.GenericsType;
-import org.codehaus.groovy.ast.expr.ClosureExpression;
-import org.codehaus.groovy.ast.expr.ConstantExpression;
-import org.codehaus.groovy.ast.expr.Expression;
-import org.codehaus.groovy.ast.expr.VariableExpression;
-import org.codehaus.groovy.control.SourceUnit;
-import org.codehaus.groovy.control.messages.SyntaxErrorMessage;
-import org.codehaus.groovy.control.messages.WarningMessage;
-import org.codehaus.groovy.runtime.DefaultGroovyMethods;
-import org.codehaus.groovy.syntax.SyntaxException;
-import org.codehaus.groovy.syntax.Token;
-
-import static nextflow.script.ast.ASTUtils.*;
 
 /**
  * Validate config options against the config spec.
@@ -68,15 +45,13 @@ import static nextflow.script.ast.ASTUtils.*;
  * Config scopes from third-party plugins are inferred
  * from the `plugins` block, if specified.
  *
+ * Engine-confined: the types of setting values are inferred
+ * lazily, in file order, so that a `params` reference is typed
+ * by the params assigned above it.
+ *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
-public class ConfigSpecVisitor extends ConfigVisitorSupport {
-
-    private SourceUnit sourceUnit;
-
-    private PluginLookup plugins;
-
-    private Stack<String> scopes = new Stack<>();
+public class ConfigSpecVisitor {
 
     /**
      * Source of plugin specs for the plugins declared by a config file.
@@ -100,115 +75,148 @@ public class ConfigSpecVisitor extends ConfigVisitorSupport {
         boolean isPending(PluginRef ref);
     }
 
-    public ConfigSpecVisitor(SourceUnit sourceUnit, PluginLookup plugins) {
-        this.sourceUnit = sourceUnit;
-        this.plugins = plugins;
-    }
+    private static final Stdlib STDLIB = Stdlib.standard();
 
-    @Override
-    protected SourceUnit getSourceUnit() {
-        return sourceUnit;
-    }
+    private final ConfigModule config;
+
+    private final PluginLookup plugins;
+
+    private final ConfigTypes types;
+
+    private final List<String> scopes = new ArrayList<>();
+
+    private final List<EntryDiagnostic> diagnostics = new ArrayList<>();
 
     private SpecNode.Scope spec;
 
-    // the plugins declared by the last visited config file
+    // the plugins declared by the config file
     private List<PluginRef> pluginRefs = List.of();
 
     // whether the config scopes of some declared plugins are not known yet
     private boolean pendingScopes;
 
-    /**
-     * Synthetic type for the params declared by this config file. Fields are
-     * added as param assignments are visited, so a params reference is typed
-     * by the declarations above it.
-     */
-    private ClassNode paramsType;
+    // the params assigned so far, with the unknown type if dynamic
+    private final Map<String,Type> params = new LinkedHashMap<>();
+
+    public ConfigSpecVisitor(ConfigModule config, Resolution resolution, PluginLookup plugins) {
+        this.config = config;
+        this.plugins = plugins;
+        // a params reference is typed by the params assigned before it
+        this.types = new ConfigTypes(STDLIB, config, resolution, (ident) -> new Type.RecordType(new LinkedHashMap<>(params)));
+    }
 
     /**
-     * Get the plugins declared by the config file, after {@link #visit}.
+     * Get the plugins declared by the `plugins` block, after {@link #visit}.
      */
     public List<PluginRef> getPluginRefs() {
         return pluginRefs;
     }
 
-    public void visit() {
-        var moduleNode = sourceUnit.getAST();
-        if( !(moduleNode instanceof ConfigNode cn) )
-            return;
-        this.spec = getPluginScopes(cn);
-        this.paramsType = new ClassNode(ParamsMap.class);
-        cn.setSpec(spec);
-        super.visit(cn);
-        this.spec = null;
-        this.paramsType = null;
-        this.pendingScopes = false;
+    /**
+     * Get the config spec of the file, with the config scopes of its
+     * plugins, after {@link #visit}.
+     */
+    public SpecNode.Scope getSpec() {
+        return spec;
     }
 
-    private SpecNode.Scope getPluginScopes(ConfigNode cn) {
-        var defaultScopes = ConfigSpecFactory.defaultScopes();
-        var pluginScopes = pluginConfigScopes(cn);
-        var children = new HashMap<String, SpecNode>();
-        children.putAll(defaultScopes);
-        children.putAll(pluginScopes);
+    /**
+     * Get the params assigned by the file, after {@link #visit}.
+     */
+    public Type.RecordType getParams() {
+        return new Type.RecordType(new LinkedHashMap<>(params));
+    }
+
+    /**
+     * Check the config file and return its errors and warnings.
+     */
+    public List<EntryDiagnostic> visit() {
+        var root = config.root();
+        spec = specWithPluginScopes(root.stmts());
+        visitStmts(root.stmts());
+        return diagnostics;
+    }
+
+    private SpecNode.Scope specWithPluginScopes(List<ConfigStmt> stmts) {
+        var children = new HashMap<String,SpecNode>();
+        children.putAll(ConfigSpecFactory.defaultScopes());
+        children.putAll(pluginConfigScopes(stmts));
         return new SpecNode.Scope("", children);
     }
 
-    private Map<String, SpecNode> pluginConfigScopes(ConfigNode cn) {
+    private Map<String,SpecNode> pluginConfigScopes(List<ConfigStmt> stmts) {
         // get plugin refs from `plugins` block
-        var refs = cn.getConfigStatements().stream()
-            .map(stmt ->
-                stmt instanceof ConfigApplyBlockNode node && "plugins".equals(node.name) ? node : null
-            )
-            .filter(node -> node != null)
-            .flatMap(node -> node.statements.stream())
-            .map((call) -> {
-                var arguments = asMethodCallArguments(call);
-                var firstArg = arguments.get(0);
-                return firstArg instanceof ConstantExpression ce ? ce.getText() : null;
-            })
-            .filter(ref -> ref != null)
-            .map((ref) -> {
-                var tokens = ref.split("@");
+        var refs = new ArrayList<PluginRef>();
+        for( var stmt : stmts ) {
+            if( !(stmt instanceof ConfigStmt.Plugins block) || !"plugins".equals(block.name().text()) )
+                continue;
+            for( var directive : block.body() ) {
+                if( directive.args().isEmpty() || !(directive.args().get(0) instanceof Expr.StrLit lit) || lit.value() == null )
+                    continue;
+                var tokens = lit.value().split("@");
                 var name = tokens[0];
                 var version = tokens.length == 2 ? tokens[1] : null;
-                return new PluginRef(name, version);
-            })
-            .toList();
-
-        // fetch plugin specs from plugin registry
-        var entries = refs.stream()
-            .map((ref) -> plugins.get(ref))
-            .filter(spec -> spec != null)
-            .map(spec -> spec.configScopes())
-            .toList();
-
-        pendingScopes = refs.stream().anyMatch(ref -> plugins.isPending(ref));
-        pluginRefs = refs;
+                refs.add(new PluginRef(name, version));
+            }
+        }
 
         // collect config scopes from plugin specs
-        var result = new HashMap<String, SpecNode>();
-        for( var entry : entries )
-            result.putAll(entry);
+        var result = new HashMap<String,SpecNode>();
+        for( var ref : refs ) {
+            var spec = plugins.get(ref);
+            if( spec != null )
+                result.putAll(spec.configScopes());
+        }
+        pendingScopes = refs.stream().anyMatch(plugins::isPending);
+        pluginRefs = List.copyOf(refs);
         return result;
     }
 
-    @Override
-    public void visitConfigAssign(ConfigAssignNode node) {
+    private void visitStmts(List<ConfigStmt> stmts) {
+        for( var stmt : stmts ) {
+            // TODO(java21): pattern switch
+            if( stmt instanceof ConfigStmt.Assign assign )
+                visitAssign(assign);
+            else if( stmt instanceof ConfigStmt.Scope scope )
+                visitScope(scope);
+            else if( stmt instanceof ConfigStmt.Selector selector )
+                // exclude selector name from scope stack
+                visitStmts(selector.body());
+        }
+    }
+
+    private void visitScope(ConfigStmt.Scope node) {
+        if( node.name().isMissing() )
+            return;
+        // exclude profiles.<profile> from scope stack
+        if( scopes.size() == 1 && "profiles".equals(scopes.get(0)) ) {
+            scopes.clear();
+            visitStmts(node.body());
+            scopes.add("profiles");
+            return;
+        }
+        scopes.add(node.name().text());
+        visitStmts(node.body());
+        scopes.remove(scopes.size() - 1);
+    }
+
+    private void visitAssign(ConfigStmt.Assign node) {
+        if( node.path().isEmpty() || node.path().stream().anyMatch(Name::isMissing) )
+            return;
         var names = new ArrayList<>(scopes);
-        names.addAll(node.names);
-        applyParamsType(node.value);
+        for( var name : node.path() )
+            names.add(name.text());
 
         // validate dynamic scopes (env, params, etc)
         var scope = names.get(0);
         if( "env".equals(scope) ) {
-            var envName = String.join(".", DefaultGroovyMethods.tail(names));
+            var envName = String.join(".", names.subList(1, names.size()));
             if( envName.contains(".") )
-                addError("Invalid environment variable name '" + envName + "'", node);
+                diagnostics.add(EntryDiagnostic.of(Severity.ERROR, "Invalid environment variable name '" + envName + "'", node.span()));
             return;
         }
         if( "params".equals(scope) ) {
-            declareParam(names, node.value);
+            declareParam(names, node.value());
             return;
         }
 
@@ -221,26 +229,23 @@ public class ConfigSpecVisitor extends ConfigVisitorSupport {
             // the scope may be defined by a plugin whose spec is not known yet
             if( pendingScopes && !ConfigSpecFactory.defaultScopes().containsKey(scope) )
                 return;
-            var message = "Unrecognized config option '" + fqName + "'";
-            addWarning(message, String.join(".", node.names), node.getLineNumber(), node.getColumnNumber());
+            warn("Unrecognized config option '" + fqName + "'", node);
             return;
         }
         // validate type
-        var expectedTypes = option.types().stream()
-            .map(t -> fromType(t))
-            .toList();
-        var actualType = inferredType(node.value, names);
-        if( !isAnyAssignableFrom(expectedTypes, actualType) ) {
-            var validTypes = expectedTypes.stream()
-                .map(cn -> Types.getName(cn))
-                .distinct()
-                .sorted()
-                .collect(Collectors.joining(", "));
-            var message = expectedTypes.size() == 1
-                ? "Config option '" + fqName + "' with type " + Types.getName(expectedTypes.get(0)) + " cannot be assigned to value with type " + Types.getName(actualType)
-                : "Config option '" + fqName + "' cannot be assigned to value with type " + Types.getName(actualType) + " -- valid types are: " + validTypes;
-            addWarning(message, String.join(".", node.names), node.getLineNumber(), node.getColumnNumber());
-        }
+        var actualType = inferredType(node.value(), names);
+        if( isAnyAssignableFrom(option.types(), actualType) )
+            return;
+        var validTypes = option.types().stream()
+            .map(Stdlib::displayName)
+            .distinct()
+            .sorted()
+            .collect(Collectors.joining(", "));
+        var actualName = Assignability.getName(actualType);
+        var message = option.types().size() == 1
+            ? "Config option '" + fqName + "' with type " + Stdlib.displayName(option.types().get(0)) + " cannot be assigned to value with type " + actualName
+            : "Config option '" + fqName + "' cannot be assigned to value with type " + actualName + " -- valid types are: " + validTypes;
+        warn(message, node);
     }
 
     /**
@@ -248,121 +253,52 @@ public class ConfigSpecVisitor extends ConfigVisitorSupport {
      * name (`params.foo.bar`) or assigned twice with different types is
      * declared as dynamic so that references to it are not type-checked.
      */
-    private void declareParam(List<String> names, Expression value) {
+    private void declareParam(List<String> names, Expr value) {
         if( names.size() < 2 )
             return;
         var name = names.get(1);
         var type = names.size() == 2
             ? inferredType(value, names)
-            : ClassHelper.dynamicType();
-        var existing = paramsType.getDeclaredField(name);
+            : Type.UNKNOWN;
+        var existing = params.get(name);
         if( existing != null ) {
-            if( !Types.isEqual(existing.getType(), type) )
-                existing.setType(ClassHelper.dynamicType());
+            if( !Assignability.isEqual(existing, type) )
+                params.put(name, Type.UNKNOWN);
             return;
         }
-        var fn = new FieldNode(name, Modifier.PUBLIC, type, paramsType, null);
-        fn.setHasNoRealSourcePosition(true);
-        fn.setDeclaringClass(paramsType);
-        fn.setSynthetic(true);
-        paramsType.addField(fn);
+        params.put(name, type);
     }
 
     /**
-     * Type every `params` reference in an expression with the params declared
-     * so far, instead of the generic map type from the config DSL.
+     * Get the type of a setting value. A closure in the `process`
+     * scope is a dynamic setting, whose type is its return type.
      */
-    private void applyParamsType(Expression value) {
-        value.visit(new CodeVisitorSupport() {
-            @Override
-            public void visitVariableExpression(VariableExpression node) {
-                if( "params".equals(node.getName()) )
-                    node.putNodeMetaData(ASTNodeMarker.INFERRED_TYPE, paramsType);
-            }
-        });
+    private Type inferredType(Expr value, List<String> names) {
+        if( value == null )
+            return Type.UNKNOWN;
+        if( value instanceof Expr.Closure closure && "process".equals(names.get(0)) )
+            return types.returnType(closure);
+        return types.typeOf(value);
     }
 
-    private ClassNode fromType(Type type) {
-        if( type instanceof Class c ) {
-            return ClassHelper.makeCached(c).getPlainNodeReference();
-        }
-
-        if( type instanceof ParameterizedType pt ) {
-            var cn = fromType(pt.getRawType());
-            var gts = Arrays.stream(pt.getActualTypeArguments())
-                .map(t -> new GenericsType(fromType(t)))
-                .toArray(GenericsType[]::new);
-            cn.setGenericsTypes(gts);
-            return cn;
-        }
-
-        return ClassHelper.dynamicType();
-    }
-
-    private ClassNode inferredType(Expression node, List<String> scopes) {
-        new TypeCheckingVisitor(sourceUnit).visit(node);
-        var type = TypeCheckingUtils.getType(node);
-        if( node instanceof ClosureExpression ce && "process".equals(scopes.get(0)) ) {
-            var visitor = new ReturnStatementVisitor(sourceUnit, sourceUnit.getErrorCollector());
-            visitor.visit(ce, ClassHelper.dynamicType(), ce.getCode());
-            var inferredReturnType = visitor.getInferredReturnType();
-            return inferredReturnType != null ? inferredReturnType : ClassHelper.dynamicType();
-        }
-        return type;
-    }
-
-    private boolean isAnyAssignableFrom(List<ClassNode> targetTypes, ClassNode sourceType) {
-        if( targetTypes.isEmpty() || ClassHelper.isObjectType(sourceType) )
+    private static boolean isAnyAssignableFrom(List<java.lang.reflect.Type> targetTypes, Type sourceType) {
+        if( targetTypes.isEmpty() || Assignability.isObject(sourceType) )
             return true;
-        for( var targetType : targetTypes ) {
-            if( Types.isAssignableFrom(targetType, sourceType, false) )
+        for( var t : targetTypes ) {
+            var targetType = STDLIB.typeOf(t);
+            // a closure option accepts a closure with declared params
+            if( targetType instanceof Type.FunctionType target && target.anyParams() && sourceType instanceof Type.FunctionType )
+                return true;
+            if( Assignability.isAssignableFrom(targetType, sourceType, false) )
                 return true;
         }
         return false;
     }
 
-    @Override
-    public void visitConfigBlock(ConfigBlockNode node) {
-        // exclude selector name from scope stack
-        if( node.kind != null ) {
-            super.visitConfigBlock(node);
-            return;
-        }
-        // exclude profiles.<profile> from scope stack
-        if( scopes.size() == 1 && "profiles".equals(scopes.get(0)) ) {
-            scopes.clear();
-            super.visitConfigBlock(node);
-            scopes.push("profiles");
-            return;
-        }
-        // otherwise visit block statements normally
-        scopes.push(node.name);
-        super.visitConfigBlock(node);
-        scopes.pop();
-    }
-
-    @Override
-    public void addError(String message, ASTNode node) {
-        var cause = new ConfigSpecError(message, node);
-        var errorMessage = new SyntaxErrorMessage(cause, sourceUnit);
-        sourceUnit.getErrorCollector().addErrorAndContinue(errorMessage);
-    }
-
-    private void addWarning(String message, String tokenText, int startLine, int startColumn) {
-        var token = new Token(0, tokenText, startLine, startColumn);
-        sourceUnit.getErrorCollector().addWarning(WarningMessage.POSSIBLE_ERRORS, message, token, sourceUnit);
-    }
-
-    private class ConfigSpecError extends SyntaxException implements PhaseAware {
-
-        public ConfigSpecError(String message, ASTNode node) {
-            super(message, node);
-        }
-
-        @Override
-        public int getPhase() {
-            return Phases.NAME_RESOLUTION;
-        }
+    private void warn(String message, ConfigStmt.Assign node) {
+        var path = node.path();
+        var span = Span.cover(path.get(0).span(), path.get(path.size() - 1).span());
+        diagnostics.add(EntryDiagnostic.of(Severity.WARNING, message, span));
     }
 
 }

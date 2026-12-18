@@ -16,14 +16,13 @@
 package nextflow.lsp.ast;
 
 import java.net.URI;
-import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.control.SourceUnit;
-import org.codehaus.groovy.control.messages.WarningMessage;
-import org.codehaus.groovy.syntax.SyntaxException;
+import nextflow.lang.ast.Node;
+import nextflow.lang.ast.NodeMap;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.source.SourceFile;
 import org.eclipse.lsp4j.Position;
 
 /**
@@ -32,6 +31,7 @@ import org.eclipse.lsp4j.Position;
  * A view shows the latest built state of every file. The files that
  * a request needs are guaranteed to be fresh; other files are as last
  * built, and may refer to superseded nodes of a rebuilt dependency.
+ * Nodes are meaningful only with their file (see {@link Located}).
  *
  * Valid only during a request body and only on the engine thread.
  * Every method throws an IllegalStateException otherwise.
@@ -46,13 +46,33 @@ public interface AstView {
     Set<URI> getUris();
 
     /**
-     * Get the source unit of a file, or null if the file is unknown.
+     * Check whether a file was built with an AST.
      *
      * @param uri
      */
-    SourceUnit getSourceUnit(URI uri);
-
     boolean hasAST(URI uri);
+
+    /**
+     * Get the source of a file, or null if the file is unknown.
+     *
+     * @param uri
+     */
+    SourceFile getSource(URI uri);
+
+    /**
+     * Get the root node of a file, or null if the file is unknown.
+     *
+     * @param uri
+     */
+    Node getRoot(URI uri);
+
+    /**
+     * Get the resolved names of a file, or null if the file is unknown
+     * or its analysis failed.
+     *
+     * @param uri
+     */
+    Resolution getResolution(URI uri);
 
     /**
      * Check whether a file has errors, including an internal error
@@ -69,34 +89,38 @@ public interface AstView {
      */
     boolean hasSyntaxErrors(URI uri);
 
-    List<SyntaxException> getErrors(URI uri);
-
-    List<WarningMessage> getWarnings(URI uri);
-
     /**
-     * Get the indexed nodes of every file.
-     */
-    Collection<ASTNode> getNodes();
-
-    Collection<ASTNode> getNodes(URI uri);
-
-    /**
-     * Get the file that contains a node, or null if the node is not
-     * indexed (built-in, plugin or superseded).
+     * Get the diagnostics of a file, regardless of the error
+     * reporting mode.
      *
+     * @param uri
+     */
+    List<EntryDiagnostic> getDiagnostics(URI uri);
+
+    /**
+     * Get the parent of every node of a file, or null if the file is
+     * unknown.
+     *
+     * @param uri
+     */
+    NodeMap<Node> getParents(URI uri);
+
+    /**
+     * Get the parent of a node of a file, or null for the root.
+     *
+     * @param uri
      * @param node
      */
-    URI getURI(ASTNode node);
-
-    ASTNode getParent(ASTNode child);
+    Node getParent(URI uri, Node node);
 
     /**
-     * Get the most specific node at a given position in a file.
+     * Get the innermost node at a given position in a file. A node
+     * contains the position at its end, so that `foo|` is in `foo`.
      *
      * @param uri
      * @param position
      */
-    ASTNode getNodeAtPosition(URI uri, Position position);
+    Node getNodeAtPosition(URI uri, Position position);
 
     /**
      * Get the node at a given position in a file and its ancestors,
@@ -105,7 +129,7 @@ public interface AstView {
      * @param uri
      * @param position
      */
-    List<ASTNode> getNodesAtPosition(URI uri, Position position);
+    List<Node> getNodesAtPosition(URI uri, Position position);
 
     /**
      * Check whether a position is inside a comment. Comments are not
@@ -116,16 +140,5 @@ public interface AstView {
      * @param position
      */
     boolean isCommentPosition(URI uri, Position position);
-
-    /**
-     * Get the source text of a node.
-     *
-     * @param node
-     * @param leadingIndent
-     * @param maxLines
-     */
-    String getSourceText(ASTNode node, boolean leadingIndent, int maxLines);
-
-    String getSourceText(ASTNode node);
 
 }

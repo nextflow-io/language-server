@@ -248,6 +248,143 @@ class ScriptHoverTest {
     }
 
     @Test
+    void showParamOfParamsBlockWhenHoveringOverParamsProperty() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            nextflow.enable.types = true
+
+            params {
+                /** Input file. */
+                input: String
+            }
+
+            workflow {
+                println params.input
+            }
+            """);
+        var reference = getHoverHint(server, uri, new Position(8, 19));
+        var declaration = getHoverHint(server, uri, new Position(4, 4));
+
+        assertThat(reference).isEqualTo("```nextflow\ninput: String\n```\n\n---\n\nInput file.");
+        assertThat(declaration).isEqualTo(reference);
+    }
+
+    @Test
+    void showFieldWhenHoveringOverRecordProperty() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            nextflow.enable.types = true
+
+            record Sample {
+                id: String
+            }
+
+            workflow {
+                def s: Sample = record(id: 'a')
+                println s.id
+            }
+            """);
+        var reference = getHoverHint(server, uri, new Position(8, 14));
+        var declaration = getHoverHint(server, uri, new Position(3, 4));
+
+        assertThat(reference).isEqualTo("```nextflow\nid: String\n```");
+        assertThat(declaration).isEqualTo(reference);
+    }
+
+    @Test
+    void showTypeOfUndeclaredPropertyWhenItIsKnown() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            process FOO {
+                script:
+                def args = task.ext.args ?: ''
+                "echo ${args}"
+            }
+            """);
+        var value = getHoverHint(server, uri, new Position(2, 24));
+
+        assertThat(value).isEqualTo("```nextflow\nargs: String\n```");
+    }
+
+    @Test
+    void showSignatureOfCallTargetInTypedScript() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            nextflow.enable.types = true
+
+            workflow {
+                channel.of('a', 'b').map { v -> v.toUpperCase() }
+            }
+            """);
+        var value = getHoverHint(server, uri, new Position(3, 25));
+
+        assertThat(value).startsWith("```nextflow\nChannel map(transform: (String) -> String) -> Channel<String>\n```");
+    }
+
+    @Test
+    void showDefinitionOfNamedArgumentOrFeatureFlagWhenHoveringOverItsValue() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            nextflow.enable.types = true
+
+            workflow {
+                channel.fromPath('*.txt', checkIfExists: true)
+            }
+            """);
+        var namedArg = getHoverHint(server, uri, new Position(3, 45));
+        var featureFlag = getHoverHint(server, uri, new Position(0, 24));
+
+        assertThat(namedArg).isEqualTo("```nextflow\ncheckIfExists: Boolean\n```");
+        assertThat(featureFlag).startsWith("```nextflow\n(feature flag) nextflow.enable.types\n```");
+    }
+
+    @Test
+    void showVariableWhenHoveringOverDollarSignOfInterpolation() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                def x = 'a'
+                println "x: $x"
+            }
+            """);
+        var value = getHoverHint(server, uri, new Position(2, 16));
+
+        assertThat(value).isEqualTo("```nextflow\nx\n```");
+    }
+
+    @Test
+    void showLabelInScriptWithSyntaxErrors() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            def greet(name) {
+                name
+            }
+
+            workflow {
+                greet('a')
+                foo(
+            }
+            """);
+        var value = getHoverHint(server, uri, new Position(5, 4));
+
+        assertThat(value).isEqualTo("```nextflow\ndef greet(name)\n```");
+    }
+
+    @Test
     void returnNullWhenHoveringOverWhitespace() {
         var server = TestServer.start();
         var uri = getUri("main.nf");

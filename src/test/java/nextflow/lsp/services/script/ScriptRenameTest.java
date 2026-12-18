@@ -154,8 +154,8 @@ class ScriptRenameTest {
         assertThat(changes.get(uri).get(0).getRange().getStart()).isEqualTo(new Position(2, 8));
         assertThat(changes.get(uri).get(0).getRange().getEnd()).isEqualTo(new Position(2, 16));
         assertThat(changes.get(uri).get(0).getNewText()).isEqualTo("message");
-        assertThat(changes.get(uri).get(1).getRange().getStart()).isEqualTo(new Position(5, 10));
-        assertThat(changes.get(uri).get(1).getRange().getEnd()).isEqualTo(new Position(5, 18));
+        assertThat(changes.get(uri).get(1).getRange().getStart()).isEqualTo(new Position(5, 11));
+        assertThat(changes.get(uri).get(1).getRange().getEnd()).isEqualTo(new Position(5, 19));
         assertThat(changes.get(uri).get(1).getNewText()).isEqualTo("message");
     }
 
@@ -225,6 +225,103 @@ class ScriptRenameTest {
         assertThat(changes.get(uri).get(1).getRange().getStart()).isEqualTo(new Position(1, 12));
         assertThat(changes.get(uri).get(1).getRange().getEnd()).isEqualTo(new Position(1, 20));
         assertThat(changes.get(uri).get(1).getNewText()).isEqualTo("message");
+    }
+
+    @Test
+    void renameEveryOverloadOfFunction() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            def greet(name) {
+            }
+
+            def greet(name, greeting) {
+            }
+
+            workflow {
+                greet('a')
+                greet('a', 'hi')
+            }
+            """);
+        var changes = rename(server, uri, new Position(0, 4), "hello");
+
+        assertThat(changes.get(uri)).extracting(e -> e.getRange().getStart()).containsExactly(
+            new Position(0, 4), new Position(3, 4), new Position(7, 4), new Position(8, 4));
+    }
+
+    @Test
+    void renameWorkflowOutputAndPublishTarget() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                main:
+                ch = channel.of(1)
+
+                publish:
+                result = ch
+            }
+
+            output {
+                result {
+                    path '.'
+                }
+            }
+            """);
+        var changes = rename(server, uri, new Position(9, 4), "samples");
+
+        assertThat(changes.get(uri)).hasSize(2);
+        assertThat(changes.get(uri).get(0).getRange().getStart()).isEqualTo(new Position(5, 4));
+        assertThat(changes.get(uri).get(0).getRange().getEnd()).isEqualTo(new Position(5, 10));
+        assertThat(changes.get(uri).get(1).getRange().getStart()).isEqualTo(new Position(9, 4));
+        assertThat(changes.get(uri).get(1).getRange().getEnd()).isEqualTo(new Position(9, 10));
+    }
+
+    /**
+     * A record field is also named by the arguments of the `record()`
+     * calls that create it, which can't be found by name.
+     */
+    @Test
+    void refuseToRenameRecordField() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            nextflow.enable.types = true
+
+            record Sample {
+                id: String
+            }
+
+            workflow {
+                def s: Sample = record(id: 'a')
+                println s.id
+            }
+            """);
+        var edit = server.call(s -> s.rename(new RenameParams(new TextDocumentIdentifier(uri), new Position(3, 4), "name")));
+
+        assertThat(edit).isNull();
+    }
+
+    @Test
+    void renameVariableAfterCharactersOutsideTheBasicPlane() {
+        var server = TestServer.start();
+        var uri = getUri("main.nf");
+
+        server.open("main.nf", """
+            workflow {
+                def x = 1
+                println "\uD83D\uDE00 \u00E9 $x"
+            }
+            """);
+        var changes = rename(server, uri, new Position(2, 19), "y");
+
+        assertThat(changes.get(uri)).hasSize(2);
+        assertThat(changes.get(uri).get(0).getRange().getStart()).isEqualTo(new Position(1, 8));
+        assertThat(changes.get(uri).get(1).getRange().getStart()).isEqualTo(new Position(2, 19));
+        assertThat(changes.get(uri).get(1).getRange().getEnd()).isEqualTo(new Position(2, 20));
     }
 
 }

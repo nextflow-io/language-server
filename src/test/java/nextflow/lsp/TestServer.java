@@ -31,6 +31,7 @@ import java.util.function.Function;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import nextflow.lang.resolve.Symbol;
 import nextflow.lsp.engine.Engine;
 import nextflow.lsp.engine.EngineHarness;
 import nextflow.lsp.engine.Need;
@@ -379,8 +380,10 @@ public final class TestServer {
     public URI includeTarget(String path) {
         return call(Need.FILE, path, null, (context) -> {
             var scripts = context.project().scriptView();
-            var include = scripts.getIncludeNodes(URI.create(uri(path))).get(0);
-            return scripts.getURI(include.entries.get(0).getTarget());
+            var uri = URI.create(uri(path));
+            var include = scripts.getIncludes(uri).get(0);
+            var target = scripts.getResolution(uri).refs().get(include.names().get(0));
+            return target instanceof Symbol.TopLevel tl ? tl.module().uri() : null;
         });
     }
 

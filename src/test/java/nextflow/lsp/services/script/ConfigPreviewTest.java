@@ -546,6 +546,8 @@ class ConfigPreviewTest {
                 }
                 """);
 
+            // control: the provider offers actions in this script, so an empty result is not vacuous
+            assertThat(codeActionTitles(server, uri, 8, 4)).isNotEmpty();
             assertThat(codeActionTitles(server, uri, line, character)).isEqualTo(expected);
         }
 
@@ -580,6 +582,43 @@ class ConfigPreviewTest {
             // the qualified name uses the alias at the call site, not the process name
             assertThat(codeActionTitles(server, getUri("subworkflows/sub.nf"), 4, 4))
                 .containsExactly("Preview config for SUB:ALIGN_DNA");
+        }
+
+        /**
+         * A request on a script rebuilds only that script and its includes,
+         * so its includers still refer to the workflow of its previous build.
+         */
+        @Test
+        void qualifyInvocationThroughIncludersThatAreNotRebuilt() {
+            writeWorkspaceFile("modules/align.nf", """
+                process ALIGN {
+                    script:
+                    \"""
+                    echo align
+                    \"""
+                }
+                """);
+            var sub = """
+                include { ALIGN as ALIGN_DNA } from '../modules/align.nf'
+
+                workflow SUB {
+                    main:
+                    ALIGN_DNA()
+                }
+                """;
+            writeWorkspaceFile("subworkflows/sub.nf", sub);
+            writeWorkspaceFile("main.nf", """
+                include { SUB } from './subworkflows/sub.nf'
+
+                workflow {
+                    SUB()
+                }
+                """);
+            var server = TestServer.start();
+            var uri = getUri("subworkflows/sub.nf");
+            server.open("subworkflows/sub.nf", sub);
+            server.change("subworkflows/sub.nf", sub + "\n");
+            assertThat(codeActionTitles(server, uri, 4, 4)).containsExactly("Preview config for SUB:ALIGN_DNA");
         }
 
         @Test

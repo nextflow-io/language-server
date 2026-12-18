@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2025, Seqera Labs
+ * Copyright 2024-2026, Seqera Labs
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,40 +16,40 @@
 package nextflow.lsp.services;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
-import java.util.stream.Stream;
+import java.util.function.Predicate;
 
-import nextflow.lsp.util.Positions;
-import nextflow.lsp.util.LanguageServerUtils;
-import nextflow.script.ast.ASTNodeMarker;
-import nextflow.script.dsl.Constant;
-import nextflow.script.parser.TokenPosition;
-import nextflow.script.dsl.Types;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.CodeVisitorSupport;
-import org.codehaus.groovy.ast.DynamicVariable;
-import org.codehaus.groovy.ast.Parameter;
-import org.codehaus.groovy.ast.expr.ClosureExpression;
-import org.codehaus.groovy.ast.expr.ConstantExpression;
-import org.codehaus.groovy.ast.expr.ElvisOperatorExpression;
-import org.codehaus.groovy.ast.expr.GStringExpression;
-import org.codehaus.groovy.ast.expr.MapEntryExpression;
-import org.codehaus.groovy.ast.expr.MapExpression;
-import org.codehaus.groovy.ast.expr.MethodCallExpression;
-import org.codehaus.groovy.ast.expr.NamedArgumentListExpression;
-import org.codehaus.groovy.ast.expr.PropertyExpression;
-import org.codehaus.groovy.ast.expr.VariableExpression;
-import org.eclipse.lsp4j.Position;
+import nextflow.lang.ast.Directive;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Name;
+import nextflow.lang.ast.Node;
+import nextflow.lang.ast.Nodes;
+import nextflow.lang.ast.Param;
+import nextflow.lang.ast.Stmt;
+import nextflow.lang.ast.TypeRef;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.resolve.Symbol;
+import nextflow.lang.source.SourceFile;
+import nextflow.lang.source.Span;
+import nextflow.lang.types.Type;
+import nextflow.lang.types.TypeDecl;
 import org.eclipse.lsp4j.SemanticTokens;
 import org.eclipse.lsp4j.SemanticTokenTypes;
 
-import static nextflow.script.ast.ASTUtils.*;
-
 /**
+ * Collect the semantic tokens of the expressions and statements of a
+ * script or config file.
+ *
+ * A name is highlighted by what it refers to: a variable, a namespace,
+ * a function (a call on a plain name that refers to exactly one
+ * function, process or workflow, or any call with a target in a typed
+ * script), a property, a parameter (a named argument or a param). The
+ * literal parts of an interpolated string are highlighted as strings.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  */
-public class SemanticTokensVisitor extends CodeVisitorSupport {
+public class SemanticTokensVisitor {
 
     public static final List<String> TOKEN_TYPES = List.of(
         SemanticTokenTypes.EnumMember,
@@ -63,166 +63,271 @@ public class SemanticTokensVisitor extends CodeVisitorSupport {
         SemanticTokenTypes.Variable
     );
 
-    private List<SemanticToken> tokens = new ArrayList<SemanticToken>();
+    private final SourceFile source;
 
-    public void append(ASTNode node, String type) {
-        var length = node.getLastColumnNumber() - node.getColumnNumber();
-        append(node.getLineNumber() - 1, node.getColumnNumber() - 1, length, type);
+    private final Resolution resolution;
+
+    private final Predicate<Node> hasTarget;
+
+    private final boolean config;
+
+    private final List<Token> tokens = new ArrayList<>();
+
+    private boolean inInterp;
+
+    private boolean inClosure;
+
+    /**
+     * @param source
+     * @param resolution
+     * @param hasTarget whether a call has a method target, in a typed
+     *     script without errors or a config file, or null
+     * @param config whether the file is a config file
+     */
+    public SemanticTokensVisitor(SourceFile source, Resolution resolution, Predicate<Node> hasTarget, boolean config) {
+        this.source = source;
+        this.resolution = resolution;
+        this.hasTarget = hasTarget;
+        this.config = config;
     }
 
-    public void append(ASTNode node, int length, String type) {
-        append(node.getLineNumber() - 1, node.getColumnNumber() - 1, length, type);
+    public void append(Name name, String type) {
+        if( name != null )
+            append(name.span(), type);
     }
 
-    public void append(TokenPosition start, String text, String type) {
-        append(start.line(), start.character(), text.length(), type);
-    }
-
-    public void append(int line, int character, int length, String type) {
-        // skip synthetic nodes, e.g. empty strings inserted into a GString
-        if( line < 0 || character < 0 || length <= 0 )
+    /**
+     * Append a token for a span, one per line if it spans several lines.
+     *
+     * @param span
+     * @param type
+     */
+    public void append(Span span, String type) {
+        if( span == null || span.isNone() || span.length() <= 0 )
             return;
-        tokens.add(new SemanticToken(
-            new Position(line, character),
-            length,
-            type
-        ));
+        var text = source.text();
+        var start = span.start();
+        for( int i = span.start(); i < span.end(); i++ ) {
+            if( text.charAt(i) == '\n' ) {
+                appendLine(start, i, type);
+                start = i + 1;
+            }
+        }
+        appendLine(start, span.end(), type);
+    }
+
+    private void appendLine(int start, int end, String type) {
+        var text = source.text();
+        // a line break is \r\n or \n
+        if( end > start && text.charAt(end - 1) == '\r' )
+            end--;
+        if( end <= start )
+            return;
+        var line = source.line(start) - 1;
+        var column = start - source.lineStart(line + 1);
+        tokens.add(new Token(line, column, end - start, TOKEN_TYPES.indexOf(type)));
     }
 
     public SemanticTokens getTokens() {
-        tokens.sort((a, b) -> Positions.COMPARATOR.compare(a.position(), b.position()));
+        tokens.sort(Comparator.comparingInt(Token::line).thenComparingInt(Token::character));
 
-        var deltaTokens = new ArrayList<SemanticTokenDelta>(tokens.size());
+        var data = new ArrayList<Integer>(tokens.size() * 5);
         int line = 0;
         int startChar = 0;
         for( var token : tokens ) {
-            var deltaLine = token.position().getLine() - line;
+            var deltaLine = token.line() - line;
             var deltaStartChar = deltaLine > 0
-                ? token.position().getCharacter()
-                : token.position().getCharacter() - startChar;
-            deltaTokens.add(new SemanticTokenDelta(
-                deltaLine,
-                deltaStartChar,
-                token.length(),
-                token.type()
-            ));
-            line = token.position().getLine();
-            startChar = token.position().getCharacter();
+                ? token.character()
+                : token.character() - startChar;
+            data.add(deltaLine);
+            data.add(deltaStartChar);
+            data.add(token.length());
+            data.add(token.type());
+            data.add(0);
+            line = token.line();
+            startChar = token.character();
         }
-
-        var data = deltaTokens.stream()
-            .flatMap(token -> Stream.of(
-                token.deltaLine(),
-                token.deltaStartChar(),
-                token.length(),
-                TOKEN_TYPES.indexOf(token.type()),
-                0
-            ))
-            .toList();
-
         return new SemanticTokens(data);
     }
 
-    // expressions
-
-    @Override
-    public void visitMethodCallExpression(MethodCallExpression node) {
-        if( !node.isImplicitThis() )
-            visit(node.getObjectExpression());
-        if( node.getNodeMetaData(ASTNodeMarker.METHOD_TARGET) != null )
-            append(node.getMethod(), SemanticTokenTypes.Function);
-        visit(node.getArguments());
-    }
-
-    @Override
-    public void visitShortTernaryExpression(ElvisOperatorExpression node) {
-        visit(node.getTrueExpression());
-        visit(node.getFalseExpression());
-    }
-
-    @Override
-    public void visitClosureExpression(ClosureExpression node) {
-        if( node.getParameters() != null )
-            visitParameters(node.getParameters());
-        visit(node.getCode());
-    }
-
-    public void visitParameters(Parameter[] parameters) {
-        for( var param : parameters ) {
-            if( param.getNodeMetaData("_START_NAME") instanceof TokenPosition start )
-                append(start, param.getName(), SemanticTokenTypes.Parameter);
-            else
-                append(param, param.getName().length(), SemanticTokenTypes.Parameter);
-            if( param.hasInitialExpression() )
-                visit(param.getInitialExpression());
+    /**
+     * Append the tokens of a list of params: each name is a parameter.
+     *
+     * @param params
+     */
+    public void visitParams(List<Param> params) {
+        for( var param : params ) {
+            append(param.name(), SemanticTokenTypes.Parameter);
+            visit(param.value());
         }
     }
 
-    @Override
-    public void visitMapExpression(MapExpression node) {
-        if( node instanceof NamedArgumentListExpression )
-            visitNamedArgs(node.getMapEntryExpressions());
-        else
-            super.visitMapExpression(node);
-    }
-
-    protected void visitNamedArgs(List<MapEntryExpression> args) {
-        for( var namedArg : args ) {
-            append(namedArg.getKeyExpression(), SemanticTokenTypes.Parameter);
-            visit(namedArg.getValueExpression());
-        }
-    }
-
-    @Override
-    public void visitConstantExpression(ConstantExpression node) {
-        if( !inGString )
+    /**
+     * Append the tokens of an expression, statement or any other node.
+     *
+     * @param node
+     */
+    public void visit(Node node) {
+        // TODO(java21): pattern switch
+        if( node == null || node instanceof TypeRef ) {
             return;
-        var value = node.getValue();
-        if( value instanceof Number )
-            append(node, SemanticTokenTypes.Number);
-        else if( value instanceof String )
-            append(node, SemanticTokenTypes.String);
+        }
+        if( node instanceof Expr.Ident ident ) {
+            visitIdent(ident);
+        }
+        else if( node instanceof Expr.Property pe ) {
+            visit(pe.receiver());
+            append(pe.name(), SemanticTokenTypes.Property);
+        }
+        else if( node instanceof Expr.Call call ) {
+            visit(call.receiver());
+            if( isFunction(call) )
+                append(call.name(), SemanticTokenTypes.Function);
+            call.args().forEach(this::visit);
+            visit(call.trailing());
+        }
+        else if( node instanceof Directive directive ) {
+            if( isFunction(directive) )
+                append(directive.name(), SemanticTokenTypes.Function);
+            directive.args().forEach(this::visit);
+        }
+        else if( node instanceof Expr.NamedArg namedArg ) {
+            append(namedArg.name(), SemanticTokenTypes.Parameter);
+            // the name of a process output (`emit: bam`) declares it
+            if( isOutputName(namedArg) )
+                append(namedArg.value().span(), SemanticTokenTypes.Variable);
+            else
+                visit(namedArg.value());
+        }
+        else if( node instanceof Expr.Closure closure ) {
+            visitParams(closure.params());
+            var saved = inClosure;
+            inClosure = true;
+            visit(closure.body());
+            inClosure = saved;
+        }
+        else if( node instanceof Expr.InterpStr str ) {
+            for( var part : str.parts() ) {
+                if( part instanceof Expr.Text text ) {
+                    append(text.span(), SemanticTokenTypes.String);
+                }
+                else if( part instanceof Expr.Interp interp ) {
+                    var saved = inInterp;
+                    inInterp = true;
+                    visit(interp.expr());
+                    inInterp = saved;
+                }
+            }
+        }
+        else if( node instanceof Expr.StrLit ) {
+            // literals are highlighted only inside an interpolated string
+            if( inInterp )
+                append(node.span(), SemanticTokenTypes.String);
+        }
+        else if( node instanceof Expr.IntLit || node instanceof Expr.FloatLit ) {
+            if( inInterp )
+                append(node.span(), SemanticTokenTypes.Number);
+        }
+        else if( node instanceof Stmt.VarDecl decl ) {
+            for( var param : decl.names() )
+                append(param.name(), SemanticTokenTypes.Variable);
+            visit(decl.init());
+        }
+        else if( node instanceof Param param ) {
+            visit(param.value());
+        }
+        else {
+            Nodes.forEachChild(node, this::visit);
+        }
     }
 
-    @Override
-    public void visitVariableExpression(VariableExpression node) {
-        var variable = node.getAccessedVariable();
-        var mn = asMethodVariable(variable);
-        if( mn != null && findAnnotation(mn, Constant.class).isPresent() && Types.isNamespace(mn) )
-            append(node, SemanticTokenTypes.Namespace);
-        else if( mn != null && !findAnnotation(mn, Constant.class).isPresent() )
-            append(node, SemanticTokenTypes.Function);
-        else if( !(variable instanceof DynamicVariable) )
-            append(node, node.getName().length(), SemanticTokenTypes.Variable);
+    private void visitIdent(Expr.Ident node) {
+        if( resolution == null )
+            return;
+        var symbol = resolution.refs().get(node);
+        if( symbol == null )
+            symbol = resolution.decls().get(node);
+        var type = identType(symbol);
+        if( type == null && symbol == null && isImplicitVariable(node) )
+            type = SemanticTokenTypes.Variable;
+        if( type != null )
+            append(node.span(), type);
     }
 
-    @Override
-    public void visitPropertyExpression(PropertyExpression node) {
-        visit(node.getObjectExpression());
-        append(node.getProperty(), SemanticTokenTypes.Property);
+    /**
+     * Check whether a name without a symbol is a variable: {@code params}
+     * outside the entry workflow, or a name in a closure of a config
+     * file, such as a task input in a process setting.
+     */
+    private boolean isImplicitVariable(Expr.Ident node) {
+        return "params".equals(node.name()) || (config && inClosure);
     }
 
-    private boolean inGString = false;
-
-    @Override
-    public void visitGStringExpression(GStringExpression node) {
-        var igs = inGString;
-        inGString = true;
-        super.visitGStringExpression(node);
-        inGString = igs;
+    private boolean isOutputName(Expr.NamedArg node) {
+        var name = node.name().text();
+        if( !("emit".equals(name) || "topic".equals(name)) || !(node.value() instanceof Expr.Ident ident) )
+            return false;
+        return resolution == null || (resolution.refs().get(ident) == null && resolution.decls().get(ident) == null);
     }
 
-    private static record SemanticToken(
-        Position position,
+    private static String identType(Symbol symbol) {
+        // TODO(java21): pattern switch
+        if( symbol instanceof Symbol.Local )
+            return SemanticTokenTypes.Variable;
+        if( symbol instanceof Symbol.Builtin b ) {
+            if( b.property() != null )
+                return isNamespace(b.property().type()) ? SemanticTokenTypes.Namespace : SemanticTokenTypes.Variable;
+            if( !b.methods().isEmpty() )
+                return SemanticTokenTypes.Function;
+            return null;
+        }
+        if( symbol instanceof Symbol.TopLevel tl )
+            return tl.isType() ? null : SemanticTokenTypes.Function;
+        if( symbol instanceof Symbol.PipelinePart pp )
+            return pp.isWorkflow() ? SemanticTokenTypes.Function : null;
+        if( symbol instanceof Symbol.Unknown )
+            return SemanticTokenTypes.Function;
+        return null;
+    }
+
+    private static boolean isNamespace(Type type) {
+        return type instanceof Type.ClassType ct && ct.decl().kind() == TypeDecl.Kind.NAMESPACE;
+    }
+
+    /**
+     * Check whether a call or directive refers to exactly one function,
+     * process or workflow, or has a method target in a typed script.
+     */
+    private boolean isFunction(Node node) {
+        if( hasTarget != null && hasTarget.test(node) )
+            return true;
+        if( resolution == null )
+            return false;
+        if( node instanceof Expr.Call call && call.receiver() != null )
+            return false;
+        var symbol = resolution.refs().get(node);
+        // TODO(java21): pattern switch
+        // a function of a plugin is one function, even if it is overloaded
+        if( symbol instanceof Symbol.Builtin b )
+            return b.methods().size() == 1 || (!b.methods().isEmpty() && b.methods().get(0).owner().kind() == TypeDecl.Kind.SCRIPT);
+        if( symbol instanceof Symbol.TopLevel tl ) {
+            if( tl.isType() )
+                return false;
+            if( !tl.isFunction() )
+                return true;
+            var overloads = resolution.topLevel().getOrDefault(tl.name(), List.of());
+            return overloads.stream().filter(s -> s instanceof Symbol.TopLevel other && other.isFunction()).count() <= 1;
+        }
+        if( symbol instanceof Symbol.PipelinePart pp )
+            return pp.isWorkflow();
+        return symbol instanceof Symbol.Unknown;
+    }
+
+    private static record Token(
+        int line,
+        int character,
         int length,
-        String type
-    ) {}
-
-    private static record SemanticTokenDelta(
-        int deltaLine,
-        int deltaStartChar,
-        int length,
-        String type
+        int type
     ) {}
 
 }

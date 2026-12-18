@@ -17,10 +17,12 @@ package nextflow.lsp.engine;
 
 import java.net.URI;
 
-import nextflow.config.ast.ConfigNode;
+import nextflow.config.spec.SpecNode;
+import nextflow.lang.ast.ConfigFile;
+import nextflow.lang.diag.ErrorCode;
+import nextflow.lang.resolve.ConfigModule;
+import nextflow.lang.types.Type;
 import nextflow.lsp.ast.ConfigView;
-import nextflow.script.control.PhaseAware;
-import nextflow.script.control.Phases;
 
 /**
  * View of the built config files of a project.
@@ -35,14 +37,31 @@ final class ConfigEntryView extends EntryView implements ConfigView {
 
     @Override
     public boolean hasIncludeErrors(URI uri) {
-        return getErrors(uri).stream()
-            .anyMatch(error -> error instanceof PhaseAware pa && pa.getPhase() == Phases.INCLUDE_RESOLUTION);
+        return getDiagnostics(uri).stream().anyMatch(d -> d.code() == ErrorCode.E0500);
     }
 
     @Override
-    public ConfigNode getConfigNode(URI uri) {
-        var sourceUnit = getSourceUnit(uri);
-        return sourceUnit != null && sourceUnit.getAST() instanceof ConfigNode cn ? cn : null;
+    public ConfigModule getConfigModule(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.config : null;
+    }
+
+    @Override
+    public ConfigFile getConfigFile(URI uri) {
+        var config = getConfigModule(uri);
+        return config != null ? config.root() : null;
+    }
+
+    @Override
+    public SpecNode.Scope getSpec(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.spec : null;
+    }
+
+    @Override
+    public Type.RecordType getParams(URI uri) {
+        var entry = entry(uri);
+        return entry != null ? entry.params : null;
     }
 
 }

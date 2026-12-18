@@ -73,6 +73,69 @@ class ConfigHoverTest {
     }
 
     @Test
+    void getHoverHintForPropertyOfSettingValue() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process {
+                cpus = { 2 * task.attempt }
+            }
+            """);
+        var value = getHoverHint(server, uri, new Position(1, 24));
+
+        assertThat(value).startsWith("```nextflow\nattempt: Integer\n```");
+    }
+
+    @Test
+    void getHoverHintForScopeOfSelector() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process {
+                withName: 'FOO' {
+                    cpus = 2
+                }
+            }
+            """);
+        var selector = getHoverHint(server, uri, new Position(1, 4));
+        var scope = getHoverHint(server, uri, new Position(0, 0));
+
+        assertThat(selector).isNotBlank().isEqualTo(scope);
+    }
+
+    @Test
+    void getHoverHintForOptionWhenHoveringOverItsValue() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            process.cpus = 2
+            """);
+        var value = getHoverHint(server, uri, new Position(0, 15));
+
+        assertThat(value).startsWith("`process.cpus (Integer)`");
+    }
+
+    @Test
+    void getHoverHintForClosureParamAndParam() {
+        var server = TestServer.start();
+        var uri = getUri("nextflow.config");
+
+        server.open("nextflow.config", """
+            params.outdir = 'results'
+            process.ext.prefix = { name -> name }
+            trace.file = "${params.outdir}/trace.txt"
+            """);
+        var closureParam = getHoverHint(server, uri, new Position(1, 31));
+        var param = getHoverHint(server, uri, new Position(2, 23));
+
+        assertThat(closureParam).isEqualTo("```nextflow\nname\n```\n");
+        assertThat(param).isEqualTo("```nextflow\noutdir\n```\n");
+    }
+
+    @Test
     void getHoverHintForPluginConfigScope() {
         var server = TestServer.start();
         var uri = getUri("nextflow.config");

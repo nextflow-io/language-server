@@ -20,7 +20,10 @@ import java.net.URI;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -35,36 +38,34 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
 
-import nextflow.config.ast.ConfigIncludeNode;
-import nextflow.config.control.ConfigResolveVisitor;
-import nextflow.config.ast.ConfigVisitorSupport;
-import nextflow.config.ast.ConfigNode;
-import nextflow.lsp.compiler.LanguageServerCompiler;
-import nextflow.lsp.services.config.ConfigAstParentVisitor;
+import nextflow.config.spec.SpecNode;
+import nextflow.lang.analysis.ScriptAnalysis;
+import nextflow.lang.ast.ConfigStmt;
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.parse.ParseResult;
+import nextflow.lang.resolve.ConfigModule;
+import nextflow.lang.resolve.ConfigResolver;
+import nextflow.lang.resolve.IncludePaths;
+import nextflow.lang.resolve.LibIndex;
+import nextflow.lang.resolve.Module;
+import nextflow.lang.resolve.PluginFunctions;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.resolve.SourceLoader;
+import nextflow.lang.types.MethodDecl;
+import nextflow.lang.types.Stdlib;
+import nextflow.lang.types.Type;
+import nextflow.lang.types.Typing;
+import nextflow.lsp.ast.EntryDiagnostic;
 import nextflow.lsp.services.config.ConfigSpecVisitor;
 import nextflow.lsp.services.script.ParameterSchemaVisitor;
-import nextflow.lsp.services.script.PluginCallVisitor;
 import nextflow.lsp.services.script.ResolvePluginIncludeVisitor;
-import nextflow.lsp.services.script.ScriptAstParentVisitor;
+import nextflow.lsp.spec.ParameterSchema;
 import nextflow.lsp.spec.PluginRef;
 import nextflow.lsp.spec.PluginSpec;
-import nextflow.lsp.util.Includes;
 import nextflow.module.spi.RemoteModuleResolver;
-import nextflow.script.ast.ScriptNode;
-import nextflow.script.control.CallArityVisitor;
-import nextflow.script.control.ModuleResolver;
-import nextflow.script.control.ResolveIncludeVisitor;
-import nextflow.script.control.ScriptResolveVisitor;
-import nextflow.script.control.TypeCheckingVisitor;
-import nextflow.script.dsl.Types;
-import org.codehaus.groovy.GroovyBugError;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.expr.ConstantExpression;
-import org.codehaus.groovy.control.SourceUnit;
-import org.codehaus.groovy.control.messages.SyntaxErrorMessage;
-import org.codehaus.groovy.control.messages.WarningMessage;
-import org.codehaus.groovy.syntax.SyntaxException;
 import org.eclipse.lsp4j.MessageType;
 
 /**
@@ -74,7 +75,12 @@ import org.eclipse.lsp4j.MessageType;
  * analysed from scratch, so that its AST always reflects one
  * complete build. Files are read and parsed in parallel on the read
  * pool; everything else runs on the engine thread, because analysis
- * reads and writes across files.
+ * reads across files and is not thread-safe.
+ *
+ * The scripts of a batch are analysed together by a new nf-lang
+ * analysis, with the parsed scripts that they include (transitively)
+ * from outside of the batch, which are fresh, so that nf-lang never
+ * reads a file itself.
  *
  * An exception while building one file is contained to that file,
  * which gets an internal error instead of its analysis results.
@@ -102,7 +108,15 @@ final class Builder {
 
     static final String MAIN_CONFIG = "nextflow.config";
 
+    private static final Stdlib STDLIB = Stdlib.standard();
+
+    // nf-lang reads only the scripts that the build supplies
+    private static final SourceLoader NO_SOURCES = (path) -> null;
+
     private final Workspace workspace;
+
+    // called with each script of an analysis before it runs, so that tests can inject failures
+    Consumer<Module> beforeAnalysis = (module) -> {};
 
     Builder(Workspace workspace) {
         this.workspace = workspace;
@@ -135,8 +149,7 @@ final class Builder {
             project.releaseBuild(entry);
             entry.builtText = null;
             entry.otherInputChanged = false;
-            entry.errors = List.of();
-            entry.warnings = List.of();
+            entry.diagnostics = List.of();
             entry.internalError = error;
             entry.depStamps = Map.of();
             entry.pluginLookups = Set.of();
@@ -153,7 +166,8 @@ final class Builder {
         final long inputVersion;
         final Integer documentVersion;
         String text;
-        SourceUnit unit;
+        Module module;
+        ConfigModule config;
         boolean missing;
         IOException readError;
         Throwable internalError;
@@ -164,6 +178,15 @@ final class Builder {
         final Set<PluginRef> pluginLookups = new LinkedHashSet<>();
         final List<PluginRef> pluginRefs = new ArrayList<>();
         boolean hasPluginInclude;
+        // the parameter schema next to a script to which it applies, or null
+        ParameterSchema schema;
+        // the config spec of a config file, with the scopes of its plugins
+        SpecNode.Scope spec;
+        Type.RecordType params;
+        List<EntryDiagnostic> diagnostics = List.of();
+        ScriptAnalysis analysis;
+        Resolution resolution;
+        Typing typing;
 
         Parsed(FileEntry entry, long inputVersion, Integer documentVersion) {
             this.entry = entry;
@@ -171,8 +194,12 @@ final class Builder {
             this.documentVersion = documentVersion;
         }
 
+        boolean hasAst() {
+            return module != null || config != null;
+        }
+
         boolean isAnalysable() {
-            return unit != null && internalError == null;
+            return hasAst() && internalError == null;
         }
     }
 
@@ -181,6 +208,9 @@ final class Builder {
         private final Project project;
 
         private final Map<URI, Parsed> batch = new LinkedHashMap<>();
+
+        // the parsed scripts of the batch, by identity, once analysed
+        private Map<Module, Parsed> batchModules;
 
         // text read while checking for unchanged files
         private final Map<URI, String> texts = new LinkedHashMap<>();
@@ -208,7 +238,6 @@ final class Builder {
                 var next = new ArrayList<FileEntry>();
                 for( var entry : pending ) {
                     var parsed = batch.get(entry.uri);
-                    register(parsed);
                     if( parsed.isAnalysable() )
                         discover(parsed, next);
                 }
@@ -231,22 +260,14 @@ final class Builder {
                 if( parsed.entry.kind == FileKind.CONFIG )
                     contained(parsed, "analysing", () -> analyseConfig(parsed));
             }
+            var scripts = analysed.stream()
+                .filter(parsed -> parsed.entry.kind == FileKind.SCRIPT && parsed.isAnalysable())
+                .toList();
+            analyseScripts(scripts);
+            for( var parsed : scripts )
+                contained(parsed, "checking", () -> checkScript(parsed));
             for( var parsed : analysed ) {
-                if( parsed.entry.kind == FileKind.SCRIPT )
-                    contained(parsed, "resolving includes in", () -> resolveIncludes(parsed));
-            }
-            for( var parsed : analysed ) {
-                if( parsed.entry.kind == FileKind.SCRIPT )
-                    contained(parsed, "resolving names in", () -> resolveNames(parsed));
-            }
-            // dependencies come first, so that their inferred types are
-            // available when their dependents are checked
-            for( var parsed : analysed ) {
-                if( parsed.entry.kind == FileKind.SCRIPT )
-                    contained(parsed, "type checking", () -> typeCheck(parsed));
-            }
-            for( var parsed : analysed ) {
-                index(parsed);
+                store(parsed);
                 built.add(parsed.entry);
             }
 
@@ -369,11 +390,12 @@ final class Builder {
                 var document = documents.get(entry.uri);
                 var parsed = new Parsed(entry, entry.inputVersion, document.map(DocumentStore.OpenDocument::version).orElse(null));
                 var text = document.map(DocumentStore.OpenDocument::text).or(() -> Optional.ofNullable(texts.get(entry.uri)));
-                var compiler = project.compilerFor(entry.kind);
                 Callable<Void> task = () -> {
                     read(parsed, text);
                     if( parsed.text != null )
-                        parse(parsed, compiler);
+                        parse(parsed);
+                    if( parsed.module != null )
+                        readSchema(parsed);
                     return null;
                 };
                 tasks.add(parsed);
@@ -443,25 +465,65 @@ final class Builder {
         }
 
         /**
-         * Parse a file. Runs on the read pool, so it must not touch
-         * any shared state other than the compiler configuration.
-         * An exception is reported by the caller as an internal error.
+         * Read the parameter schema next to a script, if the script has
+         * an entry workflow without a params block, also while the script
+         * is malformed (for completion of `params.`). Runs on the read
+         * pool, so it must not touch any shared state. A schema that
+         * cannot be read is ignored, as if it did not exist.
          */
-        private static void parse(Parsed parsed, LanguageServerCompiler compiler) {
-            var unit = compiler.createSourceUnit(parsed.entry.uri, parsed.text);
-            parsed.unit = unit;
-            compiler.parse(unit);
+        private void readSchema(Parsed parsed) {
+            if( ParameterSchemaVisitor.entryWorkflow(parsed.module) == null )
+                return;
+            var files = workspace.engine().environment().files();
+            var path = parsed.entry.path.getParent().resolve(ParameterSchema.FILE_NAME);
+            if( !files.exists(path) )
+                return;
+            String text;
+            try {
+                text = files.readText(path);
+            }
+            catch( IOException e ) {
+                return;
+            }
+            parsed.schema = ParameterSchema.parse(text);
         }
 
-        // -- register and discover
-
-        private void register(Parsed parsed) {
-            var sources = project.compilerFor(parsed.entry.kind).getSources();
-            if( parsed.unit != null )
-                sources.put(parsed.entry.uri, parsed.unit);
-            else
-                sources.remove(parsed.entry.uri);
+        /**
+         * Parse a file. Runs on the read pool, so it must not touch
+         * any shared state. An exception is reported by the caller as
+         * an internal error.
+         */
+        private static void parse(Parsed parsed) {
+            var path = parsed.entry.path;
+            if( parsed.entry.kind == FileKind.SCRIPT ) {
+                parsed.module = Module.parse(path, parsed.text);
+                parsed.diagnostics = parseDiagnostics(parsed.module.parse(), true);
+            }
+            else {
+                parsed.config = ConfigModule.parse(path, parsed.text);
+                parsed.diagnostics = parseDiagnostics(parsed.config.parse(), false);
+            }
         }
+
+        /**
+         * The diagnostics of the parser, as nf-lang reports them: only
+         * the syntax errors of a script that is not well-formed.
+         *
+         * @param parse
+         * @param syntaxOnlyIfMalformed
+         */
+        private static List<EntryDiagnostic> parseDiagnostics(ParseResult<?> parse, boolean syntaxOnlyIfMalformed) {
+            var wellFormed = parse.wellFormed();
+            var result = new ArrayList<EntryDiagnostic>();
+            for( var d : parse.diagnostics() ) {
+                var syntax = parse.isSyntaxError(d);
+                if( wellFormed || syntax || !syntaxOnlyIfMalformed )
+                    result.add(EntryDiagnostic.of(d, syntax));
+            }
+            return result;
+        }
+
+        // -- discover
 
         private void discover(Parsed parsed, List<FileEntry> next) {
             contained(parsed, "resolving dependencies of", () -> {
@@ -503,10 +565,12 @@ final class Builder {
         }
 
         private void discoverScript(Parsed parsed) {
-            if( !(parsed.unit.getAST() instanceof ScriptNode sn) )
-                return;
-            for( var node : sn.getIncludes() ) {
-                var source = node.source.getText();
+            for( var decl : parsed.module.root().decls() ) {
+                if( !(decl instanceof Decl.Include include) || include.source() == null )
+                    continue;
+                var source = include.source().value();
+                if( source == null )
+                    continue;
                 if( source.startsWith("plugin/") ) {
                     parsed.hasPluginInclude = true;
                     continue;
@@ -531,7 +595,7 @@ final class Builder {
         private List<URI> includeCandidates(URI uri, String source) {
             var result = new ArrayList<URI>(2);
             try {
-                result.add(ModuleResolver.getIncludeUri(uri, source, project.root));
+                result.add(IncludePaths.getIncludeUri(uri, source, project.root));
             }
             catch( Exception e ) {
                 // reported by include resolution
@@ -544,11 +608,11 @@ final class Builder {
 
         /**
          * Get the module directory of an include, following
-         * {@link ModuleResolver} and the fallback remote module resolver.
+         * {@link IncludePaths} and the fallback remote module resolver.
          */
         private Path moduleDir(URI uri, String source) {
             var path = Path.of(uri);
-            if( ModuleResolver.isLocalModule(source) )
+            if( IncludePaths.isLocalModule(source) )
                 return path.getParent().resolve(source);
             var base = RemoteModuleResolver.resolveBaseDir(path, project.root);
             if( base == null )
@@ -559,26 +623,40 @@ final class Builder {
         }
 
         private void discoverConfig(Parsed parsed) {
-            if( !(parsed.unit.getAST() instanceof ConfigNode cn) )
-                return;
-            var unit = parsed.unit;
             var sources = new ArrayList<String>();
-            new ConfigVisitorSupport() {
-                @Override
-                protected SourceUnit getSourceUnit() {
-                    return unit;
-                }
-
-                @Override
-                public void visitConfigInclude(ConfigIncludeNode node) {
-                    if( node.source instanceof ConstantExpression )
-                        sources.add(node.source.getText());
-                }
-            }.visit(cn);
+            configIncludes(parsed.config.root().stmts(), sources);
             for( var source : sources ) {
-                var target = Includes.configIncludeUri(parsed.entry.uri, source);
-                if( target != null )
-                    addTarget(parsed, target);
+                URI target;
+                try {
+                    target = ConfigResolver.includeUri(parsed.entry.uri, source);
+                }
+                catch( Exception e ) {
+                    // reported by the config resolver
+                    continue;
+                }
+                addTarget(parsed, target);
+            }
+        }
+
+        /**
+         * Collect the sources of the includes that are given as string
+         * literals, at any depth.
+         */
+        private static void configIncludes(List<ConfigStmt> stmts, List<String> result) {
+            for( var stmt : stmts ) {
+                if( stmt instanceof ConfigStmt.Include include ) {
+                    var path = include.path();
+                    while( path instanceof Expr.Paren paren )
+                        path = paren.expr();
+                    if( path instanceof Expr.StrLit lit && lit.value() != null )
+                        result.add(lit.value());
+                }
+                else if( stmt instanceof ConfigStmt.Scope scope ) {
+                    configIncludes(scope.body(), result);
+                }
+                else if( stmt instanceof ConfigStmt.Selector selector ) {
+                    configIncludes(selector.body(), result);
+                }
             }
         }
 
@@ -635,26 +713,16 @@ final class Builder {
         // -- analysis
 
         private void analyseConfig(Parsed parsed) {
-            var unit = parsed.unit;
-            var errorCollector = unit.getErrorCollector();
-            // an open document counts as present, as for scripts
-            var includes = new nextflow.config.control.ResolveIncludeVisitor(unit) {
-                @Override
-                public void visitConfigInclude(ConfigIncludeNode node) {
-                    if( !(node.source instanceof ConstantExpression) )
-                        return;
-                    var includeUri = getIncludeUri(unit.getSource().getURI(), node.source.getText());
-                    if( !isIncludeLocal(includeUri) )
-                        return;
-                    if( !isPresent(includeUri) )
-                        addError("Invalid include source: '" + includeUri.getPath() + "'", node);
-                }
-            };
-            includes.visit();
-            for( var error : includes.getErrors() )
-                errorCollector.addErrorAndContinue(error);
-            new ConfigResolveVisitor(unit, project.configCompiler.compilationUnit(), Types.DEFAULT_CONFIG_IMPORTS).visit();
-            var specs = new ConfigSpecVisitor(unit, new ConfigSpecVisitor.PluginLookup() {
+            var config = parsed.config;
+            var resolution = new ConfigResolver(STDLIB, configLoader(), config).resolve();
+            parsed.resolution = resolution;
+            var diagnostics = new ArrayList<>(parsed.diagnostics);
+            if( config.isWellFormed() ) {
+                for( var d : resolution.diagnostics() )
+                    diagnostics.add(EntryDiagnostic.of(d, false));
+                diagnostics.sort(Comparator.comparingInt(d -> d.span().start()));
+            }
+            var specs = new ConfigSpecVisitor(config, resolution, new ConfigSpecVisitor.PluginLookup() {
                 @Override
                 public PluginSpec get(PluginRef ref) {
                     var lookup = workspace.plugins().lookup(ref);
@@ -667,20 +735,287 @@ final class Builder {
                     return workspace.plugins().lookup(ref).pending();
                 }
             });
-            specs.visit();
+            // a malformed config reports only syntax errors, but its spec and plugins are still used
+            var specDiagnostics = specs.visit();
+            if( config.isWellFormed() )
+                diagnostics.addAll(specDiagnostics);
+            parsed.diagnostics = diagnostics;
             parsed.pluginRefs.addAll(specs.getPluginRefs());
+            parsed.spec = specs.getSpec();
+            parsed.params = specs.getParams();
         }
 
-        private void resolveIncludes(Parsed parsed) {
-            var unit = parsed.unit;
-            var visitor = new ResolveIncludeVisitor(unit, project.root, project.scriptCompiler);
-            visitor.visit();
-            for( var error : visitor.getErrors() )
-                unit.getErrorCollector().addErrorAndContinue(error);
-            if( !parsed.hasPluginInclude )
+        /**
+         * The loader with which a config file checks that its includes
+         * exist. An open document counts as present, as for scripts.
+         */
+        private SourceLoader configLoader() {
+            return new SourceLoader() {
+                @Override
+                public String read(Path path) {
+                    return null;
+                }
+
+                @Override
+                public boolean exists(Path path) {
+                    return isPresent(path.toUri());
+                }
+            };
+        }
+
+        /**
+         * Analyse the scripts of the batch with one nf-lang analysis.
+         * The analysis fails as a whole if it fails for one script, in
+         * which case the scripts are analysed again on their own,
+         * dependents first, so that only the scripts whose analysis
+         * fails get an internal error. A script in the closure of a
+         * successful analysis takes its results from it, so that the
+         * scripts included by a successful dependent are not analysed
+         * again.
+         *
+         * @param scripts the analysable scripts of the batch, in post-order
+         */
+        private void analyseScripts(List<Parsed> scripts) {
+            if( scripts.isEmpty() )
                 return;
-            var refs = governingPluginRefs(parsed.entry.path);
-            new ResolvePluginIncludeVisitor(unit, new ResolvePluginIncludeVisitor.PluginResolver() {
+            var lib = libIndex();
+            Analysis analysis;
+            try {
+                analysis = analyse(scripts, lib);
+            }
+            catch( VirtualMachineError e ) {
+                throw e;
+            }
+            catch( Throwable e ) {
+                if( scripts.size() == 1 ) {
+                    scripts.get(0).internalError = e;
+                    logInternalError(scripts.get(0), "analysing", e);
+                    return;
+                }
+                workspace.engine().log(MessageType.Warning, "Failed to analyse a batch of " + scripts.size() + " scripts, analysing each script on its own -- " + e);
+                var collected = new LinkedHashSet<Parsed>();
+                for( int i = scripts.size() - 1; i >= 0; i-- ) {
+                    var parsed = scripts.get(i);
+                    if( collected.contains(parsed) )
+                        continue;
+                    contained(parsed, "analysing", () -> {
+                        var single = analyse(List.of(parsed), lib);
+                        for( var other : scripts ) {
+                            if( !collected.contains(other) && single.modules().get(other.entry.uri) == other.module ) {
+                                collected.add(other);
+                                contained(other, "analysing", () -> collect(single.analysis(), other));
+                            }
+                        }
+                        adopt(single);
+                    });
+                }
+                return;
+            }
+            for( var parsed : scripts )
+                contained(parsed, "analysing", () -> collect(analysis.analysis(), parsed));
+            adopt(analysis);
+        }
+
+        /**
+         * An analysis, with the scripts that it was given by path.
+         */
+        private record Analysis(ScriptAnalysis analysis, Map<URI, Module> modules) {}
+
+        /**
+         * Analyse the given scripts with the scripts that they include,
+         * transitively, which are the parsed scripts of the batch, or
+         * else the built scripts of the project.
+         */
+        private Analysis analyse(List<Parsed> scripts, LibIndex lib) {
+            var modules = new LinkedHashMap<URI, Module>();
+            var queue = new ArrayDeque<URI>();
+            for( var parsed : scripts ) {
+                modules.put(parsed.entry.uri, parsed.module);
+                queue.add(parsed.entry.uri);
+            }
+            while( !queue.isEmpty() ) {
+                for( var target : includeCandidates(queue.remove()) ) {
+                    if( modules.containsKey(target) )
+                        continue;
+                    var module = builtModule(target);
+                    if( module != null ) {
+                        modules.put(target, module);
+                        queue.add(target);
+                    }
+                }
+            }
+            modules.values().forEach(beforeAnalysis);
+            var result = new ScriptAnalysis(STDLIB, NO_SOURCES, project.root, lib, pluginFunctions());
+            result.add(modules.values());
+            for( var e : modules.entrySet() ) {
+                var schema = schemaOf(e.getKey());
+                if( schema != null && schema.paramsType() != null )
+                    result.declareParams(e.getValue(), schema.paramsType());
+            }
+            result.analyze();
+            return new Analysis(result, modules);
+        }
+
+        /**
+         * Get the parameter schema that applies to a script of the batch,
+         * or else to a built script, or null.
+         */
+        private ParameterSchema schemaOf(URI uri) {
+            if( batch.containsKey(uri) ) {
+                var parsed = batch.get(uri);
+                return parsed != null ? parsed.schema : null;
+            }
+            var entry = project.entry(uri);
+            return entry != null ? entry.schema : null;
+        }
+
+        /**
+         * The functions of the plugins that a script includes, from the
+         * plugins of its governing config file. The specs that the
+         * scripts of the batch look up are recorded, so that they are
+         * rebuilt when a spec is fetched; the included scripts from
+         * outside of the batch looked them up in their last build.
+         */
+        private PluginFunctions pluginFunctions() {
+            if( batchModules == null ) {
+                batchModules = new IdentityHashMap<>();
+                for( var parsed : batch.values() ) {
+                    if( parsed != null && parsed.module != null )
+                        batchModules.put(parsed.module, parsed);
+                }
+            }
+            return (includer, pluginId, name) -> {
+                var parsed = batchModules.get(includer);
+                var path = parsed != null ? parsed.entry.path : includer.path();
+                var ref = governingPluginRef(path, pluginId);
+                if( ref == null )
+                    return List.<MethodDecl>of();
+                var lookup = workspace.plugins().lookup(ref);
+                if( parsed != null )
+                    parsed.pluginLookups.add(ref);
+                return lookup.spec()
+                    .map(spec -> ResolvePluginIncludeVisitor.functions(spec, name))
+                    .orElse(List.of());
+            };
+        }
+
+        /**
+         * Let the included scripts from outside of the batch, which
+         * are fresh, take their results from a new analysis, which
+         * are the same as those of their last build, so that a project
+         * retains about one analysis of each script rather than every
+         * analysis that a script was given to.
+         */
+        private void adopt(Analysis analysis) {
+            for( var e : analysis.modules().entrySet() ) {
+                if( batch.containsKey(e.getKey()) )
+                    continue;
+                var entry = project.entry(e.getKey());
+                var module = e.getValue();
+                if( entry == null || entry.module != module || entry.internalError != null || entry.analysis == analysis.analysis() )
+                    continue;
+                try {
+                    var resolution = analysis.analysis().resolution(module);
+                    var typing = analysis.analysis().typing(module);
+                    entry.analysis = analysis.analysis();
+                    entry.resolution = resolution;
+                    entry.typing = typing;
+                }
+                catch( VirtualMachineError ex ) {
+                    throw ex;
+                }
+                catch( Throwable ex ) {
+                    // keeps the results of its last build
+                }
+            }
+        }
+
+        /**
+         * Get the paths that the includes of a script of the batch, or
+         * of a built script, could resolve to.
+         */
+        private Collection<URI> includeCandidates(URI uri) {
+            if( batch.containsKey(uri) ) {
+                var parsed = batch.get(uri);
+                return parsed != null ? parsed.candidates : List.of();
+            }
+            var entry = project.entry(uri);
+            return entry != null ? entry.depStamps.keySet() : List.of();
+        }
+
+        /**
+         * Get the parsed script of a path: the one of the batch, or else
+         * the last build of its entry, or null. A script whose analysis
+         * failed is given too, as from outside of the batch, so that the
+         * analysis of its includers fails rather than reports a missing
+         * include.
+         */
+        private Module builtModule(URI uri) {
+            if( batch.containsKey(uri) ) {
+                var parsed = batch.get(uri);
+                return parsed != null ? parsed.module : null;
+            }
+            var entry = project.entry(uri);
+            return entry != null ? entry.module : null;
+        }
+
+        /**
+         * Get the index of the classes in `lib/`, which is read on the
+         * read pool when it is missing.
+         */
+        private LibIndex libIndex() {
+            if( project.libIndex != null )
+                return project.libIndex;
+            var root = project.root;
+            var pool = workspace.engine().environment().readPool();
+            try {
+                project.libIndex = submit(pool, () -> LibIndex.of(root)).get();
+            }
+            catch( InterruptedException e ) {
+                Thread.currentThread().interrupt();
+                return LibIndex.EMPTY;
+            }
+            catch( ExecutionException e ) {
+                if( e.getCause() instanceof VirtualMachineError vme )
+                    throw vme;
+                workspace.engine().log(MessageType.Warning, "Failed to index the lib directory of " + root + " -- " + e.getCause());
+                project.libIndex = LibIndex.EMPTY;
+            }
+            return project.libIndex;
+        }
+
+        /**
+         * Collect the results of the analysis of a script.
+         */
+        private static void collect(ScriptAnalysis analysis, Parsed parsed) {
+            var module = parsed.module;
+            parsed.analysis = analysis;
+            parsed.resolution = analysis.resolution(module);
+            parsed.typing = analysis.typing(module);
+            var diagnostics = new ArrayList<>(parsed.diagnostics);
+            for( var d : analysis.analysisDiagnostics(module) )
+                diagnostics.add(EntryDiagnostic.of(d, false));
+            diagnostics.sort(Comparator.comparingInt(d -> d.span().start()));
+            parsed.diagnostics = diagnostics;
+        }
+
+        /**
+         * Run the checks of the language server on a well-formed script:
+         * plugin includes and the parameter schema.
+         */
+        private void checkScript(Parsed parsed) {
+            if( !parsed.module.isWellFormed() )
+                return;
+            var diagnostics = new ArrayList<>(parsed.diagnostics);
+            if( parsed.hasPluginInclude )
+                diagnostics.addAll(checkPluginIncludes(parsed));
+            diagnostics.addAll(new ParameterSchemaVisitor(parsed.module, parsed.resolution, parsed.schema).visit());
+            diagnostics.sort(Comparator.comparingInt(d -> d.span().start()));
+            parsed.diagnostics = diagnostics;
+        }
+
+        private List<EntryDiagnostic> checkPluginIncludes(Parsed parsed) {
+            return new ResolvePluginIncludeVisitor(parsed.module, new ResolvePluginIncludeVisitor.PluginResolver() {
                 @Override
                 public PluginSpec get(String name) {
                     var lookup = lookup(name);
@@ -694,7 +1029,7 @@ final class Builder {
                 }
 
                 private PluginSpecs.Lookup lookup(String name) {
-                    var ref = refs.stream().filter(r -> r.name().equals(name)).findFirst().orElse(null);
+                    var ref = governingPluginRef(parsed.entry.path, name);
                     if( ref == null )
                         return null;
                     var lookup = workspace.plugins().lookup(ref);
@@ -702,6 +1037,18 @@ final class Builder {
                     return lookup;
                 }
             }).visit();
+        }
+
+        /**
+         * Get the release of a plugin that the governing config file of
+         * a script declares, or null.
+         */
+        private PluginRef governingPluginRef(Path script, String name) {
+            for( var ref : governingPluginRefs(script) ) {
+                if( ref.name().equals(name) )
+                    return ref;
+            }
+            return null;
         }
 
         /**
@@ -724,31 +1071,6 @@ final class Builder {
             return List.of();
         }
 
-        private void resolveNames(Parsed parsed) {
-            var unit = parsed.unit;
-            try {
-                new ScriptResolveVisitor(unit, project.scriptCompiler.compilationUnit(), Types.DEFAULT_SCRIPT_IMPORTS, List.of()).visit();
-            }
-            catch( GroovyBugError | Exception e ) {
-                // a Groovy class in the lib directory failed to compile
-                workspace.engine().log(MessageType.Warning, "Unexpected exception while resolving " + parsed.entry.uri.getPath() + ": " + e);
-            }
-            new ParameterSchemaVisitor(unit).visit();
-            new PluginCallVisitor(unit).visit();
-        }
-
-        private void typeCheck(Parsed parsed) {
-            var unit = parsed.unit;
-            if( unit.getErrorCollector().hasErrors() )
-                return;
-            if( !(unit.getAST() instanceof ScriptNode sn) )
-                return;
-            if( sn.isTypingEnabled() )
-                new TypeCheckingVisitor(unit).visit();
-            else
-                new CallArityVisitor(unit).visit();
-        }
-
         private void contained(Parsed parsed, String step, Runnable action) {
             if( !parsed.isAnalysable() )
                 return;
@@ -764,55 +1086,25 @@ final class Builder {
             }
         }
 
-        // -- index and commit
+        // -- store and commit
 
-        private void index(Parsed parsed) {
+        private void store(Parsed parsed) {
             var entry = parsed.entry;
             workspace.parses.merge(entry.uri, 1, Integer::sum);
-            project.unindex(entry);
-            entry.unit = parsed.unit;
-            entry.builtText = parsed.unit != null ? parsed.text : null;
-            entry.errors = parsed.unit != null ? errors(parsed.unit) : List.of();
-            entry.warnings = parsed.unit != null ? warnings(parsed.unit) : List.of();
-            contained(parsed, "indexing", () -> {
-                var parents = entry.kind == FileKind.SCRIPT
-                    ? scriptParents(parsed.unit)
-                    : configParents(parsed.unit);
-                entry.parents = parents;
-                entry.nodes = List.copyOf(parents.keySet());
-                for( var node : entry.nodes )
-                    project.nodeOwner.put(node, entry);
-            });
-            entry.internalError = parsed.internalError;
-        }
-
-        private static Map<ASTNode, ASTNode> scriptParents(SourceUnit unit) {
-            var visitor = new ScriptAstParentVisitor(unit);
-            visitor.visit();
-            return visitor.getParents();
-        }
-
-        private static Map<ASTNode, ASTNode> configParents(SourceUnit unit) {
-            var visitor = new ConfigAstParentVisitor(unit);
-            visitor.visit();
-            return visitor.getParents();
-        }
-
-        private static List<SyntaxException> errors(SourceUnit unit) {
-            var result = new ArrayList<SyntaxException>();
-            var messages = unit.getErrorCollector().getErrors();
-            if( messages != null ) {
-                for( var message : messages ) {
-                    if( message instanceof SyntaxErrorMessage sem )
-                        result.add(sem.getCause());
-                }
+            entry.releaseAst();
+            entry.module = parsed.module;
+            entry.config = parsed.config;
+            entry.builtText = parsed.hasAst() ? parsed.text : null;
+            entry.diagnostics = List.copyOf(parsed.diagnostics);
+            entry.schema = parsed.schema;
+            entry.spec = parsed.spec;
+            entry.params = parsed.params;
+            if( parsed.internalError == null ) {
+                entry.analysis = parsed.analysis;
+                entry.resolution = parsed.resolution;
+                entry.typing = parsed.typing;
             }
-            return List.copyOf(result);
-        }
-
-        private static List<WarningMessage> warnings(SourceUnit unit) {
-            var warnings = unit.getErrorCollector().getWarnings();
-            return warnings != null ? List.copyOf(warnings) : List.of();
+            entry.internalError = parsed.internalError;
         }
 
         /**

@@ -18,18 +18,23 @@ package nextflow.lsp.spec;
 import java.io.IOException;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import groovy.json.JsonSlurper;
-import groovy.lang.Closure;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import nextflow.config.spec.SpecNode;
 import nextflow.script.types.Duration;
 import nextflow.script.types.MemoryUnit;
-import org.codehaus.groovy.runtime.IOGroovyMethods;
+import nextflow.script.types.shim.Closure;
 
 /**
  * Load config scopes from core definitions and plugin specs.
@@ -53,12 +58,12 @@ public class ConfigSpecFactory {
     }
 
     private static Map<String,SpecNode> fromCoreDefinitions() {
-        try {
-            var classLoader = ConfigSpecFactory.class.getClassLoader();
-            var resource = classLoader.getResourceAsStream("spec/definitions.json");
-            var text = IOGroovyMethods.getText(resource);
-            var definitions = (List<Map>) new JsonSlurper().parseText(text);
-            return fromChildren(definitions);
+        var classLoader = ConfigSpecFactory.class.getClassLoader();
+        try( var resource = classLoader.getResourceAsStream("spec/definitions.json") ) {
+            if( resource == null )
+                throw new IOException("spec/definitions.json not found");
+            var text = new String(resource.readAllBytes(), StandardCharsets.UTF_8);
+            return fromChildren(JsonParser.parseString(text).getAsJsonArray());
         }
         catch( IOException e ) {
             System.err.println("Failed to read core definitions: " + e.toString());
@@ -71,33 +76,37 @@ public class ConfigSpecFactory {
      *
      * @param definitions
      */
-    public static Map<String,SpecNode> fromDefinitions(List<Map> definitions) {
-        var entries = definitions.stream()
-            .filter(node -> "ConfigScope".equals(node.get("type")))
-            .map((node) -> {
-                var spec = (Map) node.get("spec");
-                var name = (String) spec.get("name");
-                var scope = fromScope(spec);
-                return Map.entry(name, scope);
-            })
-            .toArray(Map.Entry[]::new);
-        return Map.ofEntries(entries);
+    public static Map<String,SpecNode> fromDefinitions(JsonArray definitions) {
+        var result = new HashMap<String,SpecNode>();
+        for( var el : definitions ) {
+            var node = el.getAsJsonObject();
+            if( !"ConfigScope".equals(asString(node.get("type"))) )
+                continue;
+            var spec = node.getAsJsonObject("spec");
+            putUnique(result, asString(spec.get("name")), fromScope(spec));
+        }
+        return Map.copyOf(result);
     }
 
-    private static Map<String,SpecNode> fromChildren(List<Map> children) {
-        var entries = children.stream()
-            .map((node) -> {
-                var spec = (Map) node.get("spec");
-                var name = (String) spec.get("name");
-                return Map.entry(name, fromNode(node));
-            })
-            .toArray(Map.Entry[]::new);
-        return Map.ofEntries(entries);
+    private static Map<String,SpecNode> fromChildren(JsonArray children) {
+        var result = new HashMap<String,SpecNode>();
+        for( var el : children ) {
+            var node = el.getAsJsonObject();
+            var spec = node.getAsJsonObject("spec");
+            putUnique(result, asString(spec.get("name")), fromNode(node));
+        }
+        return Map.copyOf(result);
     }
 
-    private static SpecNode fromNode(Map<String,?> node) {
-        var type = (String) node.get("type");
-        var spec = (Map) node.get("spec");
+    // a duplicate name is invalid, as in Map.ofEntries()
+    private static void putUnique(Map<String,SpecNode> map, String name, SpecNode node) {
+        if( map.putIfAbsent(name, node) != null )
+            throw new IllegalArgumentException("duplicate name in spec: " + name);
+    }
+
+    private static SpecNode fromNode(JsonObject node) {
+        var type = asString(node.get("type"));
+        var spec = node.getAsJsonObject("spec");
 
         if( "ConfigOption".equals(type) )
             return fromOption(spec);
@@ -111,32 +120,31 @@ public class ConfigSpecFactory {
         throw new IllegalStateException();
     }
 
-    private static SpecNode.Option fromOption(Map<String,?> spec) {
-        var description = (String) spec.get("description");
+    private static SpecNode.Option fromOption(JsonObject spec) {
+        var description = asString(spec.get("description"));
         var types = new ArrayList<Type>();
         types.add(fromType(spec.get("type")));
-        if( spec.containsKey("additionalTypes") ) {
-            var additionalTypes = (List) spec.get("additionalTypes");
-            for( var additionalType : additionalTypes )
+        if( spec.has("additionalTypes") ) {
+            for( var additionalType : spec.getAsJsonArray("additionalTypes") )
                 types.add(fromType(additionalType));
         }
         return new SpecNode.Option(description, types);
     }
 
-    private static SpecNode.Placeholder fromPlaceholder(Map<String,?> spec) {
-        var description = (String) spec.get("description");
-        var placeholderName = (String) spec.get("placeholderName");
-        var scope = fromScope((Map) spec.get("scope"));
+    private static SpecNode.Placeholder fromPlaceholder(JsonObject spec) {
+        var description = asString(spec.get("description"));
+        var placeholderName = asString(spec.get("placeholderName"));
+        var scope = fromScope(spec.getAsJsonObject("scope"));
         return new SpecNode.Placeholder(description, placeholderName, scope);
     }
 
-    private static SpecNode.Scope fromScope(Map<String,?> spec) {
-        var description = (String) spec.get("description");
-        var children = fromChildren((List<Map>) spec.get("children"));
+    private static SpecNode.Scope fromScope(JsonObject spec) {
+        var description = asString(spec.get("description"));
+        var children = fromChildren(spec.getAsJsonArray("children"));
         return new SpecNode.Scope(description, children);
     }
 
-    private static final Map<String,Class> STANDARD_TYPES = Map.ofEntries(
+    private static final Map<String,Class<?>> STANDARD_TYPES = Map.ofEntries(
         Map.entry("Boolean", Boolean.class),
         Map.entry("boolean", Boolean.class),
         Map.entry("Closure", Closure.class),
@@ -152,34 +160,36 @@ public class ConfigSpecFactory {
         Map.entry("String", String.class)
     );
 
-    private static Type fromType(Object type) {
-        if( type instanceof String s ) {
-            return rawType(s);
+    private static Type fromType(JsonElement type) {
+        if( type != null && type.isJsonObject() ) {
+            var object = type.getAsJsonObject();
+            var rawType = rawType(asString(object.get("name")));
+            var typeArguments = new ArrayList<Type>();
+            for( var arg : object.getAsJsonArray("typeArguments") )
+                typeArguments.add(fromType(arg));
+            return new ParameterizedTypeImpl(rawType, typeArguments.toArray(Type[]::new));
         }
-        if( type instanceof Map m ) {
-            var name = (String) m.get("name");
-            var argumentNames = (List) m.get("typeArguments");
-            var rawType = rawType(name);
-            var typeArguments = (Type[]) argumentNames.stream()
-                .map(el -> fromType(el))
-                .toArray(Type[]::new);
-            return new ParameterizedTypeImpl(rawType, typeArguments);
-        }
+        var name = asString(type);
+        if( name != null )
+            return rawType(name);
         throw new IllegalStateException();
     }
 
-    private static Class rawType(String name) {
+    private static Class<?> rawType(String name) {
         return STANDARD_TYPES.getOrDefault(name, Object.class);
     }
 
-    private static class ParameterizedTypeImpl implements ParameterizedType {
-        private Type rawType;
-        private Type[] typeArguments;
+    /**
+     * Get the value of a JSON string, or null if the element is not
+     * a string (e.g. `null`).
+     *
+     * @param el
+     */
+    static String asString(JsonElement el) {
+        return el instanceof JsonPrimitive jp && jp.isString() ? jp.getAsString() : null;
+    }
 
-        ParameterizedTypeImpl(Type rawType, Type[] typeArguments) {
-            this.rawType = rawType;
-            this.typeArguments = typeArguments;
-        }
+    private record ParameterizedTypeImpl(Type rawType, Type[] typeArguments) implements ParameterizedType {
 
         @Override
         public Type getOwnerType() { return null; }

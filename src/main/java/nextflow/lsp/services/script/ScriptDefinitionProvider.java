@@ -16,14 +16,13 @@
 package nextflow.lsp.services.script;
 
 import java.net.URI;
-import java.util.Collections;
 import java.util.List;
 
-import nextflow.lsp.ast.LanguageServerASTUtils;
+import nextflow.lsp.ast.Definition;
+import nextflow.lsp.ast.Definitions;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.DefinitionProvider;
 import nextflow.lsp.util.LanguageServerUtils;
-import nextflow.lsp.util.Logger;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.LocationLink;
 import org.eclipse.lsp4j.Position;
@@ -37,8 +36,6 @@ import org.eclipse.lsp4j.jsonrpc.messages.Either;
  */
 public class ScriptDefinitionProvider implements DefinitionProvider {
 
-    private static Logger log = Logger.getInstance();
-
     private ScriptView ast;
 
     public ScriptDefinitionProvider(ScriptView ast) {
@@ -47,28 +44,20 @@ public class ScriptDefinitionProvider implements DefinitionProvider {
 
     @Override
     public Either<List<? extends Location>, List<? extends LocationLink>> definition(TextDocumentIdentifier textDocument, Position position) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing definition");
-            return Either.forLeft(Collections.emptyList());
-        }
-
         var uri = URI.create(textDocument.getUri());
         var offsetNode = ast.getNodeAtPosition(uri, position);
         if( offsetNode == null )
-            return Either.forLeft(Collections.emptyList());
+            return Either.forLeft(List.of());
 
-        var defNode = LanguageServerASTUtils.getDefinition(offsetNode);
-        if( defNode == null )
-            return Either.forLeft(Collections.emptyList());
+        // built-in definitions have no location
+        if( !(Definitions.of(ast, uri, offsetNode) instanceof Definition.Source source) )
+            return Either.forLeft(List.of());
 
-        var defUri = ast.getURI(defNode);
-        if( defUri == null )
-            defUri = uri;
-        var location = LanguageServerUtils.astNodeToLocation(defNode, defUri);
-        if( location == null )
-            return Either.forLeft(Collections.emptyList());
-
-        return Either.forLeft(Collections.singletonList(location));
+        var defSource = ast.getSource(source.uri());
+        if( defSource == null )
+            return Either.forLeft(List.of());
+        var location = LanguageServerUtils.toLocation(source.uri(), defSource, source.node().span());
+        return Either.forLeft(location != null ? List.of(location) : List.of());
     }
 
 }

@@ -21,11 +21,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import nextflow.config.spec.SpecNode;
+import nextflow.lang.analysis.ScriptAnalysis;
+import nextflow.lang.ast.Node;
+import nextflow.lang.ast.NodeMap;
+import nextflow.lang.ast.Nodes;
+import nextflow.lang.resolve.ConfigModule;
+import nextflow.lang.resolve.Module;
+import nextflow.lang.resolve.Resolution;
+import nextflow.lang.source.SourceFile;
+import nextflow.lang.types.Type;
+import nextflow.lang.types.Typing;
+import nextflow.lsp.ast.EntryDiagnostic;
+import nextflow.lsp.spec.ParameterSchema;
 import nextflow.lsp.spec.PluginRef;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.control.SourceUnit;
-import org.codehaus.groovy.control.messages.WarningMessage;
-import org.codehaus.groovy.syntax.SyntaxException;
 
 /**
  * The build state of a managed file in a project.
@@ -76,22 +85,40 @@ final class FileEntry {
     // set when an input other than the text changed since the last build
     boolean otherInputChanged;
 
-    SourceUnit unit;
+    // the parsed script, or null
+    Module module;
 
-    // the text of the last build, which the source unit also holds
+    // the parsed config file, or null
+    ConfigModule config;
+
+    // the analysis of the script's build, shared by the scripts of its batch
+    ScriptAnalysis analysis;
+
+    Resolution resolution;
+
+    // the types of a typed script without errors, or null
+    Typing typing;
+
+    // the text of the last build, which the module also holds
     String builtText;
 
-    Map<ASTNode, ASTNode> parents = Map.of();
+    List<EntryDiagnostic> diagnostics = List.of();
 
-    List<ASTNode> nodes = List.of();
-
-    List<SyntaxException> errors = List.of();
-
-    List<WarningMessage> warnings = List.of();
+    // computed on first use
+    private NodeMap<Node> parents;
 
     Integer builtFromVersion;
 
     Throwable internalError;
+
+    // the parameter schema that applies to the entry workflow of a script, or null
+    ParameterSchema schema;
+
+    // the config spec of a config file, with the scopes of its plugins, or null
+    SpecNode.Scope spec;
+
+    // the params assigned by a config file, or null
+    Type.RecordType params;
 
     // the plugins declared by a config file
     List<PluginRef> pluginRefs = List.of();
@@ -104,6 +131,58 @@ final class FileEntry {
         this.path = path;
         this.kind = kind;
         this.role = role;
+    }
+
+    /**
+     * The root node of the last build, or null if it has none.
+     */
+    Node root() {
+        if( module != null )
+            return module.root();
+        if( config != null )
+            return config.root();
+        return null;
+    }
+
+    /**
+     * The source of the last build, or null if it has none.
+     */
+    SourceFile source() {
+        if( module != null )
+            return module.source();
+        if( config != null )
+            return config.source();
+        return null;
+    }
+
+    /**
+     * The parent of every node of the last build, or null if it has
+     * no AST.
+     */
+    NodeMap<Node> parents() {
+        var root = root();
+        if( root == null )
+            return null;
+        if( parents == null ) {
+            var nodeCount = module != null ? module.root().nodeCount() : config.root().nodeCount();
+            parents = Nodes.parents(root, nodeCount);
+        }
+        return parents;
+    }
+
+    /**
+     * Release the AST and analysis of the last build.
+     */
+    void releaseAst() {
+        module = null;
+        config = null;
+        analysis = null;
+        resolution = null;
+        typing = null;
+        parents = null;
+        schema = null;
+        spec = null;
+        params = null;
     }
 
     /**

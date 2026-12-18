@@ -17,20 +17,20 @@ package nextflow.lsp.services.script;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 
-import nextflow.lsp.ast.LanguageServerASTUtils;
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Expr;
+import nextflow.lang.ast.Node;
+import nextflow.lang.source.Span;
+import nextflow.lsp.ast.Definition;
+import nextflow.lsp.ast.Definitions;
+import nextflow.lsp.ast.Located;
+import nextflow.lsp.ast.References;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.CallHierarchyProvider;
 import nextflow.lsp.util.LanguageServerUtils;
-import nextflow.lsp.util.Logger;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.MethodNode;
-import org.codehaus.groovy.ast.expr.MethodCallExpression;
-import org.codehaus.groovy.ast.expr.VariableExpression;
-import org.codehaus.groovy.control.SourceUnit;
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyItem;
 import org.eclipse.lsp4j.CallHierarchyOutgoingCall;
@@ -47,8 +47,6 @@ import org.eclipse.lsp4j.jsonrpc.CancelChecker;
  * @author Ben Sherman <bentshermann@gmail.com>
  */
 public class ScriptCallHierarchyProvider implements CallHierarchyProvider {
-
-    private static Logger log = Logger.getInstance();
 
     private ScriptView ast;
 
@@ -74,41 +72,31 @@ public class ScriptCallHierarchyProvider implements CallHierarchyProvider {
      */
     @Override
     public List<CallHierarchyItem> prepare(TextDocumentIdentifier textDocument, Position position) {
-        if( ast == null ) {
-            log.error("ast cache is empty while preparing call hierarchy");
-            return Collections.emptyList();
-        }
-
         var uri = URI.create(textDocument.getUri());
-        var offsetNode = asMethodOrCallX(ast.getNodeAtPosition(uri, position));
-        if( offsetNode == null )
-            return Collections.emptyList();
-
-        var range = LanguageServerUtils.astNodeToRange(offsetNode);
-        var selectionRange = range;
-        var item = new CallHierarchyItem(
-            getMethodOrCallName(offsetNode),
-            SymbolKind.Method,
-            textDocument.getUri(),
-            range,
-            selectionRange);
-        return List.of(item);
+        var offsetNode = ast.getNodeAtPosition(uri, position);
+        if( !OutgoingCalls.isCallable(offsetNode) && !(offsetNode instanceof Expr.Call) )
+            return List.of();
+        var item = item(uri, offsetNode, getName(offsetNode));
+        return item != null ? List.of(item) : List.of();
     }
 
-    private ASTNode asMethodOrCallX(ASTNode node) {
-        if( node instanceof MethodNode )
-            return node;
-        if( node instanceof MethodCallExpression )
-            return node;
-        return null;
+    private static String getName(Node node) {
+        if( node instanceof Expr.Call call )
+            return call.name().text();
+        var name = Definitions.nameOf(node);
+        return name != null ? name.text() : "<entry>";
     }
 
-    private String getMethodOrCallName(ASTNode node) {
-        if( node instanceof MethodNode mn )
-            return mn.getName() != null ? mn.getName() : "<entry>";
-        if( node instanceof MethodCallExpression mce )
-            return mce.getMethodAsString();
-        return null;
+    private CallHierarchyItem item(URI uri, Node node, String name) {
+        var range = range(uri, node);
+        if( range == null )
+            return null;
+        return new CallHierarchyItem(name, SymbolKind.Method, uri.toString(), range, range);
+    }
+
+    private Range range(URI uri, Node node) {
+        var source = ast.getSource(uri);
+        return source != null ? LanguageServerUtils.toRange(source, node.span()) : null;
     }
 
     /**
@@ -119,52 +107,37 @@ public class ScriptCallHierarchyProvider implements CallHierarchyProvider {
      */
     @Override
     public List<CallHierarchyIncomingCall> incomingCalls(CallHierarchyItem item) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing incoming calls");
-            return Collections.emptyList();
-        }
-
         var uri = URI.create(item.getUri());
-        var position = item.getRange().getStart();
-        var offsetNode = ast.getNodeAtPosition(uri, position);
-        if( offsetNode == null )
-            return Collections.emptyList();
+        var offsetNode = ast.getNodeAtPosition(uri, item.getRange().getStart());
+        var definition = Definitions.of(ast, uri, offsetNode);
+        if( definition == null )
+            return List.of();
 
-        var references = LanguageServerASTUtils.getReferences(offsetNode, ast, false, cancelChecker);
-        var referencesMap = new HashMap<MethodNode, List<Range>>();
-        references.forEachRemaining((refNode) -> {
-            if( !(refNode instanceof MethodCallExpression || refNode instanceof VariableExpression) )
-                return;
-            var fromNode = getEnclosingMethod(refNode);
-            if( !referencesMap.containsKey(fromNode) )
-                referencesMap.put(fromNode, new ArrayList<>());
-            var range = LanguageServerUtils.astNodeToRange(refNode);
-            referencesMap.get(fromNode).add(range);
-        });
+        var callers = new LinkedHashMap<Located<Node>, List<Range>>();
+        for( var ref : References.find(ast, definition, false, cancelChecker) ) {
+            var refNode = ref.node();
+            if( !(refNode instanceof Expr.Call || refNode instanceof Expr.Ident) )
+                continue;
+            var caller = getEnclosingCallable(ref.uri(), refNode);
+            var range = range(ref.uri(), refNode);
+            if( caller == null || range == null )
+                continue;
+            callers.computeIfAbsent(new Located<>(ref.uri(), caller), (k) -> new ArrayList<>()).add(range);
+        }
 
         var result = new ArrayList<CallHierarchyIncomingCall>();
-        for( var fromNode : referencesMap.keySet() ) {
-            var fromUri = ast.getURI(fromNode);
-            var range = LanguageServerUtils.astNodeToRange(fromNode);
-            var selectionRange = range;
-            var from = new CallHierarchyItem(
-                fromNode.getName() != null ? fromNode.getName() : "<entry>",
-                SymbolKind.Method,
-                fromUri.toString(),
-                range,
-                selectionRange);
-            var fromRanges = referencesMap.get(fromNode);
-            result.add(new CallHierarchyIncomingCall(from, fromRanges));
-        }
+        callers.forEach((caller, ranges) -> {
+            var from = item(caller.uri(), caller.node(), getName(caller.node()));
+            if( from != null )
+                result.add(new CallHierarchyIncomingCall(from, ranges));
+        });
         return result;
     }
 
-    private MethodNode getEnclosingMethod(ASTNode node) {
-        ASTNode current = node;
-        while( current != null ) {
-            if( current instanceof MethodNode mn )
-                return mn;
-            current = ast.getParent(current);
+    private Node getEnclosingCallable(URI uri, Node node) {
+        for( var current = node; current != null; current = ast.getParent(uri, current) ) {
+            if( OutgoingCalls.isCallable(current) )
+                return current;
         }
         return null;
     }
@@ -177,52 +150,34 @@ public class ScriptCallHierarchyProvider implements CallHierarchyProvider {
      */
     @Override
     public List<CallHierarchyOutgoingCall> outgoingCalls(CallHierarchyItem item) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing outgoing calls");
-            return Collections.emptyList();
-        }
-
         var uri = URI.create(item.getUri());
-        var position = item.getRange().getStart();
-        var offsetNode = ast.getNodeAtPosition(uri, position);
-        if( offsetNode == null )
-            return Collections.emptyList();
+        var offsetNode = ast.getNodeAtPosition(uri, item.getRange().getStart());
+        if( !(Definitions.of(ast, uri, offsetNode) instanceof Definition.Source source) || !OutgoingCalls.isCallable(source.node()) )
+            return List.of();
 
-        var fromNode = LanguageServerASTUtils.getDefinition(offsetNode);
-        if( !(fromNode instanceof MethodNode) )
-            return Collections.emptyList();
-
-        var sourceUnit = ast.getSourceUnit(uri);
-        var calls = new OutgoingCallsVisitor().apply((MethodNode) fromNode);
-
-        var callsMap = new HashMap<String, MethodCallExpression>();
-        var rangesMap = new HashMap<String, List<Range>>();
-        for( var call : calls ) {
-            var name = call.getMethodAsString();
-            callsMap.put(name, call);
-            if( !rangesMap.containsKey(name) )
-                rangesMap.put(name, new ArrayList<>());
-            var range = LanguageServerUtils.astNodeToRange(call.getMethod());
-            rangesMap.get(name).add(range);
+        var calls = new LinkedHashMap<String, Expr.Call>();
+        var ranges = new LinkedHashMap<String, List<Range>>();
+        for( var call : OutgoingCalls.of((Decl) source.node()) ) {
+            var name = call.name().text();
+            var range = range(source.uri(), call.name().span());
+            if( range == null )
+                continue;
+            calls.put(name, call);
+            ranges.computeIfAbsent(name, (k) -> new ArrayList<>()).add(range);
         }
 
         var result = new ArrayList<CallHierarchyOutgoingCall>();
-        for( var name : callsMap.keySet() ) {
-            var call = callsMap.get(name);
-            var toUri = ast.getURI(call);
-            var range = LanguageServerUtils.astNodeToRange(call);
-            var selectionRange = range;
-            var to = new CallHierarchyItem(
-                name,
-                SymbolKind.Method,
-                toUri.toString(),
-                range,
-                selectionRange);
-            var fromRanges = rangesMap.get(name);
-            result.add(new CallHierarchyOutgoingCall(to, fromRanges));
-        }
-
+        calls.forEach((name, call) -> {
+            var to = item(source.uri(), call, name);
+            if( to != null )
+                result.add(new CallHierarchyOutgoingCall(to, ranges.get(name)));
+        });
         return result;
+    }
+
+    private Range range(URI uri, Span span) {
+        var source = ast.getSource(uri);
+        return source != null ? LanguageServerUtils.toRange(source, span) : null;
     }
 
 }

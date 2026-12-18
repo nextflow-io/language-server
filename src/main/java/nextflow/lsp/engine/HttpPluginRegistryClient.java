@@ -20,10 +20,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.time.Duration;
-import java.util.List;
-import java.util.Map;
 
-import groovy.json.JsonSlurper;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import nextflow.lsp.spec.PluginSpec;
 import nextflow.lsp.util.Logger;
 
@@ -92,26 +93,30 @@ class HttpPluginRegistryClient implements PluginRegistryClient {
      * @param body
      */
     static Result parseResponse(String body) {
-        if( !(new JsonSlurper().parseText(body) instanceof Map response) )
+        if( !(JsonParser.parseString(body) instanceof JsonObject response) )
             return new Failed("unexpected response from registry");
 
         // select plugin release (or latest if not specified)
         var release = pluginRelease(response);
         return release != null
-            ? new Found(PluginSpec.fromJson((String) release.get("spec")))
+            ? new Found(PluginSpec.fromJson(asString(release.get("spec"))))
             : new NotFound();
     }
 
-    private static Map pluginRelease(Map response) {
-        if( response.containsKey("plugin") ) {
-            var plugin = (Map) response.get("plugin");
-            var releases = (List<Map>) plugin.get("releases");
-            return releases.get(0);
+    private static JsonObject pluginRelease(JsonObject response) {
+        if( response.has("plugin") ) {
+            var plugin = response.getAsJsonObject("plugin");
+            var releases = plugin.getAsJsonArray("releases");
+            return releases.get(0).getAsJsonObject();
         }
-        if( response.containsKey("pluginRelease") ) {
-            return (Map) response.get("pluginRelease");
+        if( response.has("pluginRelease") ) {
+            return response.getAsJsonObject("pluginRelease");
         }
         return null;
+    }
+
+    private static String asString(JsonElement el) {
+        return el instanceof JsonPrimitive jp && jp.isString() ? jp.getAsString() : null;
     }
 
 }

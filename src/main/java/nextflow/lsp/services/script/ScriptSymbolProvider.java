@@ -17,20 +17,14 @@ package nextflow.lsp.services.script;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
+import nextflow.lang.ast.Decl;
+import nextflow.lang.ast.Name;
+import nextflow.lang.source.SourceFile;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.SymbolProvider;
 import nextflow.lsp.util.LanguageServerUtils;
-import nextflow.lsp.util.Logger;
-import nextflow.script.ast.FunctionNode;
-import nextflow.script.ast.ProcessNode;
-import nextflow.script.ast.RecordNode;
-import nextflow.script.ast.WorkflowNode;
-import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.ClassNode;
-import org.codehaus.groovy.ast.MethodNode;
 import org.eclipse.lsp4j.DocumentSymbol;
 import org.eclipse.lsp4j.SymbolInformation;
 import org.eclipse.lsp4j.SymbolKind;
@@ -47,8 +41,6 @@ import org.eclipse.lsp4j.jsonrpc.messages.Either;
  */
 public class ScriptSymbolProvider implements SymbolProvider {
 
-    private static Logger log = Logger.getInstance();
-
     private ScriptView ast;
 
     private CancelChecker cancelChecker;
@@ -64,83 +56,81 @@ public class ScriptSymbolProvider implements SymbolProvider {
 
     @Override
     public List<Either<SymbolInformation, DocumentSymbol>> documentSymbol(TextDocumentIdentifier textDocument) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing document symbols");
-            return Collections.emptyList();
-        }
-
         var uri = URI.create(textDocument.getUri());
-        if( !ast.hasAST(uri) )
-            return Collections.emptyList();
+        var source = ast.getSource(uri);
+        if( source == null )
+            return List.of();
 
         var result = new ArrayList<Either<SymbolInformation, DocumentSymbol>>();
-        for( var node : ast.getTypeNodes(uri) )
-            addDocumentSymbol(node, result);
-        for( var node : ast.getDefinitions(uri) )
-            addDocumentSymbol(node, result);
-
+        for( var decl : ast.getDeclarations(uri, Decl.class) ) {
+            var name = getSymbolName(decl);
+            var range = LanguageServerUtils.toRange(source, decl.span());
+            if( name != null && range != null )
+                result.add(Either.forRight(new DocumentSymbol(name, getSymbolKind(decl), range, range)));
+        }
         return result;
-    }
-
-    private void addDocumentSymbol(ASTNode node, List<Either<SymbolInformation, DocumentSymbol>> result) {
-        var name = getSymbolName(node);
-        var range = LanguageServerUtils.astNodeToRange(node);
-        if( range == null )
-            return;
-        result.add(Either.forRight(new DocumentSymbol(name, getSymbolKind(node), range, range)));
     }
 
     @Override
     public List<? extends WorkspaceSymbol> symbol(String query) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing workspace symbols");
-            return Collections.emptyList();
-        }
-
         var result = new ArrayList<WorkspaceSymbol>();
-        for( var node : ast.getDefinitions() ) {
+        for( var uri : ast.getUris() ) {
             cancelChecker.checkCanceled();
-            addWorkspaceSymbol(node, query, result);
+            var source = ast.getSource(uri);
+            for( var decl : ast.getDeclarations(uri, Decl.class) )
+                addWorkspaceSymbol(uri, source, decl, query, result);
         }
-
         return result;
     }
 
-    private void addWorkspaceSymbol(ASTNode node, String query, List<WorkspaceSymbol> result) {
-        var name = getSymbolName(node);
+    private void addWorkspaceSymbol(URI uri, SourceFile source, Decl decl, String query, List<WorkspaceSymbol> result) {
+        var name = getSymbolName(decl);
         if( name == null || !name.toLowerCase().contains(query.toLowerCase()) )
             return;
-        var uri = ast.getURI(node);
-        var location = LanguageServerUtils.astNodeToLocation(node, uri);
+        var location = LanguageServerUtils.toLocation(uri, source, decl.span());
         if( location == null )
             return;
-        result.add(new WorkspaceSymbol(name, getSymbolKind(node), Either.forLeft(location)));
+        result.add(new WorkspaceSymbol(name, getSymbolKind(decl), Either.forLeft(location)));
     }
 
-    private static String getSymbolName(ASTNode node) {
-        if( node instanceof RecordNode rn )
-            return "record " + rn.getName();
-        if( node instanceof ClassNode cn && cn.isEnum() )
-            return "enum " + cn.getName();
-        if( node instanceof FunctionNode fn )
-            return "function " + fn.getName();
-        if( node instanceof ProcessNode pn )
-            return "process " + pn.getName();
-        if( node instanceof WorkflowNode wn )
-            return wn.isEntry()
-                ? "workflow <entry>"
-                : "workflow " + wn.getName();
+    private static String getSymbolName(Decl decl) {
+        if( decl instanceof Decl.UnnamedWorkflow )
+            return "workflow <entry>";
+        var name = getName(decl);
+        if( name == null || name.isMissing() )
+            return null;
+        if( decl instanceof Decl.RecordType )
+            return "record " + name.text();
+        if( decl instanceof Decl.EnumType )
+            return "enum " + name.text();
+        if( decl instanceof Decl.Function )
+            return "function " + name.text();
+        if( decl instanceof Decl.Process )
+            return "process " + name.text();
+        return "workflow " + name.text();
+    }
+
+    private static Name getName(Decl decl) {
+        // TODO(java21): pattern switch
+        if( decl instanceof Decl.RecordType rt )
+            return rt.name();
+        if( decl instanceof Decl.EnumType et )
+            return et.name();
+        if( decl instanceof Decl.Function fn )
+            return fn.name();
+        if( decl instanceof Decl.Process pn )
+            return pn.name();
+        if( decl instanceof Decl.Workflow wn )
+            return wn.name();
         return null;
     }
 
-    private static SymbolKind getSymbolKind(ASTNode node) {
-        if( node instanceof RecordNode )
+    private static SymbolKind getSymbolKind(Decl decl) {
+        if( decl instanceof Decl.RecordType )
             return SymbolKind.Struct;
-        if( node instanceof ClassNode cn && cn.isEnum() )
+        if( decl instanceof Decl.EnumType )
             return SymbolKind.Enum;
-        if( node instanceof MethodNode )
-            return SymbolKind.Function;
-        return null;
+        return SymbolKind.Function;
     }
 
 }

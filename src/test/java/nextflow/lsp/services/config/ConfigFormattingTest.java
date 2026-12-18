@@ -21,10 +21,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.stream.Stream;
 
+import nextflow.lang.format.FormattingOptions;
 import nextflow.lsp.Golden;
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
-import nextflow.script.formatter.FormattingOptions;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -63,9 +63,8 @@ class ConfigFormattingTest {
                 Golden.check(Golden.sibling(input, ".formatted"), formatted);
 
                 server.changeVerbatim("nextflow.config", formatted);
-                var reformatted = formatting(server, uri, options);
-                if( !reformatted.isEmpty() )
-                    assertThat(reformatted.get(0).getNewText()).isEqualTo(formatted);
+                // formatted text is left unchanged, with no edit
+                assertThat(formatting(server, uri, options)).isEmpty();
             } finally {
                 server.close("nextflow.config");
             }
@@ -97,6 +96,14 @@ class ConfigFormattingTest {
         }
 
         assertThat(texts).isEqualTo(Collections.nCopies(3, expected));
+    }
+
+    @Test
+    void refuseToFormatConfigWithSyntaxErrors() {
+        var server = TestServer.start();
+        server.open("nextflow.config", "process {\n    cpus=2\n");
+
+        assertThat(formatting(server, getUri("nextflow.config"), new FormattingOptions(4, true))).isEmpty();
     }
 
 }

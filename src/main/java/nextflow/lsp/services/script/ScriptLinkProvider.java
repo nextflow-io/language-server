@@ -17,14 +17,12 @@ package nextflow.lsp.services.script;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
+import nextflow.lang.resolve.IncludePaths;
 import nextflow.lsp.ast.ScriptView;
 import nextflow.lsp.services.LinkProvider;
-import nextflow.lsp.util.Logger;
 import nextflow.lsp.util.LanguageServerUtils;
-import nextflow.script.control.ModuleResolver;
 import org.eclipse.lsp4j.DocumentLink;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 
@@ -35,8 +33,6 @@ import org.eclipse.lsp4j.TextDocumentIdentifier;
  */
 public class ScriptLinkProvider implements LinkProvider {
 
-    private static Logger log = Logger.getInstance();
-
     private ScriptView ast;
 
     public ScriptLinkProvider(ScriptView ast) {
@@ -45,32 +41,30 @@ public class ScriptLinkProvider implements LinkProvider {
 
     @Override
     public List<DocumentLink> documentLink(TextDocumentIdentifier textDocument) {
-        if( ast == null ) {
-            log.error("ast cache is empty while providing document links");
-            return Collections.emptyList();
-        }
-
         var uri = URI.create(textDocument.getUri());
-        if( !ast.hasAST(uri) )
-            return Collections.emptyList();
+        var source = ast.getSource(uri);
+        if( source == null )
+            return List.of();
 
         var result = new ArrayList<DocumentLink>();
-        for( var node : ast.getIncludeNodes(uri) ) {
-            var source = node.source.getText();
-            if( source.startsWith("plugin/") )
+        for( var node : ast.getIncludes(uri) ) {
+            if( node.source() == null )
+                continue;
+            var includeSource = node.source().value();
+            if( includeSource.startsWith("plugin/") )
                 continue;
             URI includeUri;
             try {
-                includeUri = ModuleResolver.getIncludeUri(uri, source, ast.getProjectDir());
+                includeUri = IncludePaths.getIncludeUri(uri, includeSource, ast.getProjectDir());
             }
             catch( Exception e ) {
                 // an invalid module reference is reported by the include resolver
                 continue;
             }
-            var range = LanguageServerUtils.astNodeToRange(node.source);
-            result.add(new DocumentLink(range, includeUri.toString()));
+            var range = LanguageServerUtils.toRange(source, node.source().span());
+            if( includeUri != null && range != null )
+                result.add(new DocumentLink(range, includeUri.toString()));
         }
-
         return result;
     }
 

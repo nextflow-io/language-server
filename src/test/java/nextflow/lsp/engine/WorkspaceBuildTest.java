@@ -27,8 +27,7 @@ import java.util.jar.JarOutputStream;
 
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
-import org.codehaus.groovy.control.CompilationUnit;
-import org.codehaus.groovy.control.Phases;
+import nextflow.lsp.ast.EntryDiagnostic;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.FileChangeType;
 import org.junit.jupiter.api.Test;
@@ -226,13 +225,7 @@ class WorkspaceBuildTest {
         assertThat(server.messages("main.nf")).anyMatch(m -> m.contains("Greeter"));
         var before = server.parses();
 
-        writeJar(server.path("lib/tools.jar"), """
-            class Greeter {
-                static String greet(String name) {
-                    return "Hello, ${name}!"
-                }
-            }
-            """);
+        writeJar(server.path("lib/tools.jar"));
         server.notify("lib/tools.jar", FileChangeType.Created);
         server.settle();
         assertThat(server.parsesSince(before)).isEqualTo(Map.of("main.nf", 1, "other.nf", 1));
@@ -387,7 +380,7 @@ class WorkspaceBuildTest {
         server.open("main.nf", "include { BAR } from './mod.nf'\nworkflow { BAR() }\n");
         var before = server.parses();
         var errors = server.call(Need.FILE, "main.nf", List.<String>of(), (context) ->
-            context.project().scriptView().getErrors(URI.create(server.uri("main.nf"))).stream().map(e -> e.getOriginalMessage()).toList());
+            context.project().scriptView().getDiagnostics(URI.create(server.uri("main.nf"))).stream().filter(EntryDiagnostic::isError).map(EntryDiagnostic::message).toList());
         assertThat(errors).isEmpty();
         // main.nf is never analysed against the previous build of mod.nf
         assertThat(server.parsesSince(before)).isEqualTo(Map.of("main.nf", 1, "mod.nf", 1));
@@ -435,19 +428,14 @@ class WorkspaceBuildTest {
     }
 
     /**
-     * Compile Groovy source into a jar file.
+     * Write a jar file with no classes. Since the classes of a jar in
+     * `lib/` are not indexed, any class name then resolves.
      */
-    static void writeJar(Path path, String source) throws IOException {
-        var unit = new CompilationUnit();
-        unit.addSource("Source.groovy", source);
-        unit.compile(Phases.CLASS_GENERATION);
+    static void writeJar(Path path) throws IOException {
         Files.createDirectories(path.getParent());
         try( var jar = new JarOutputStream(Files.newOutputStream(path)) ) {
-            for( var c : unit.getClasses() ) {
-                jar.putNextEntry(new JarEntry(c.getName().replace('.', '/') + ".class"));
-                jar.write(c.getBytes());
-                jar.closeEntry();
-            }
+            jar.putNextEntry(new JarEntry("META-INF/"));
+            jar.closeEntry();
         }
     }
 

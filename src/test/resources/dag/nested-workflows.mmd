@@ -1,0 +1,64 @@
+flowchart TB
+  subgraph " "
+    subgraph params
+      v1["flag"]
+    end
+    v2([INNER])
+    click v2 href "main.nf" _blank
+    v3([OUTER])
+    click v3 href "main.nf" _blank
+    v4([VIEW])
+    click v4 href "main.nf" _blank
+    v1 --> v2
+    v2 --> v3
+    v2 --> v4
+  end
+
+flowchart TB
+  subgraph OUTER
+    subgraph take
+      v0["x"]
+    end
+    v1{ }
+    subgraph s1[" "]
+      v2([PROC])
+      click v2 href "main.nf" _blank
+    end
+    subgraph s2[" "]
+      v4{ }
+      subgraph s3[" "]
+        v5([PROC])
+        click v5 href "main.nf" _blank
+      end
+    end
+    subgraph emit
+      v11["$out"]
+    end
+    v0 --> v2
+    v0 --> v5
+    v0 --> v11
+    v2 --> v11
+    v5 --> v11
+    v1 --> s1
+    v1 --> s2
+    v4 --> s3
+  end
+
+flowchart TB
+  subgraph INNER
+    subgraph take
+      v1["flag"]
+      v0["ch"]
+    end
+    v3([PROC])
+    click v3 href "main.nf" _blank
+    subgraph emit
+      v7["result"]
+      v8["versions"]
+    end
+    v0 --> v3
+    v0 --> v7
+    v1 --> v7
+    v3 --> v7
+    v3 --> v8
+  end

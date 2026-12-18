@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 
+import nextflow.lang.diag.Severity;
 import nextflow.lsp.TestLanguageClient;
 import nextflow.lsp.TestServer;
 import nextflow.lsp.TestWorkspace;
@@ -502,8 +503,8 @@ class WorkspaceIndexTest {
             server.open("main.nf", "workflow {}\n");
             server.settle();
             server.change("main.nf", "workflow { def x = 1 }\n");
-            var warnings = server.call(Need.FILE, "main.nf", 0, (context) -> context.project().scriptView().getWarnings(URI.create(server.uri("main.nf"))).size());
-            assertThat(warnings).isEqualTo(1);
+            var warnings = server.call(Need.FILE, "main.nf", 0L, (context) -> context.project().scriptView().getDiagnostics(URI.create(server.uri("main.nf"))).stream().filter(d -> d.severity() == Severity.WARNING).count());
+            assertThat(warnings).isEqualTo(1L);
             assertThat(server.messages("main.nf")).containsExactly(UNUSED);
         }
 
