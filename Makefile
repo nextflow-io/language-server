@@ -1,4 +1,4 @@
-NF_LANG_DIR ?= ../worktrees/nextflow/handwritten-parser/nextflow
+NF_LANG_DIR ?= ../../nextflow/nf-lang-handwritten-parser
 NF_LANG_REPO = $(abspath $(NF_LANG_DIR))/build/nf-lang-repo
 
 compile: nf-lang

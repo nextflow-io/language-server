@@ -2,7 +2,7 @@
 
 ## Building
 
-The language server is built with Gradle and a Corretto 25 JDK, which Gradle downloads if no matching JDK is installed. It depends on the nf-lang module of [Nextflow](https://github.com/nextflow-io/nextflow) (`26.11.0-edge`), which `make` publishes from the Nextflow checkout `NF_LANG_DIR` (default `../worktrees/nextflow/handwritten-parser/nextflow`) to `$(NF_LANG_DIR)/build/nf-lang-repo`, a local Maven repository that the build reads only this version of nf-lang from (not `~/.m2`):
+The language server is built with Gradle and a Corretto 25 JDK, which Gradle downloads if no matching JDK is installed. It depends on the nf-lang module of [Nextflow](https://github.com/nextflow-io/nextflow) (`26.11.0-edge`), which `make` publishes from the Nextflow checkout `NF_LANG_DIR` (default `../../nextflow/nf-lang-handwritten-parser`, the Nextflow worktree of the same branch in a `<org>/<repo>/<branch>` worktree layout) to `$(NF_LANG_DIR)/build/nf-lang-repo`, a local Maven repository that the build reads only this version of nf-lang from (not `~/.m2`):
 
 ```sh
 make                                  # or: make nf-lang, after changing nf-lang

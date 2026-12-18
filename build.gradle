@@ -8,7 +8,7 @@ plugins {
 // nf-lang 26.11.0-edge comes only from a dedicated local repo (`make nf-lang`), so that
 // ~/.m2 (where Nextflow master publishes the same version) cannot shadow it
 def nfLangRepo = providers.gradleProperty('nfLangRepo')
-  .orElse("${rootDir}/../worktrees/nextflow/handwritten-parser/nextflow/build/nf-lang-repo").get()
+  .orElse("${rootDir}/../../nextflow/nf-lang-handwritten-parser/build/nf-lang-repo").get()
 
 repositories {
   exclusiveContent {
