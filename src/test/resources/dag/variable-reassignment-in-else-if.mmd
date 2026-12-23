@@ -1,0 +1,24 @@
+flowchart TB
+  subgraph " "
+    subgraph params
+      v1["index"]
+      v4["fasta"]
+    end
+    v2{ }
+    v10([ALIGN])
+    click v10 href "main.nf" _blank
+    subgraph s2[" "]
+      v4["fasta"]
+      v5{ }
+      subgraph s3[" "]
+        v6([INDEX])
+        click v6 href "main.nf" _blank
+      end
+    end
+    v1 --> v2
+    v4 --> v5
+    v1 --> v10
+    v6 --> v10
+    v2 --> s2
+    v5 --> s3
+  end
