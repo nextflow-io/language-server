@@ -108,6 +108,7 @@ public class DataflowVisitor extends ScriptVisitorSupport {
     @Override
     public void visitWorkflow(WorkflowNode node) {
         current = new Graph();
+        vc = new VariableContext();
         inEntry = node.isEntry();
         var name = node.isEntry() ? "<entry>" : node.getName();
         visitWorkflowTakes(node, current.inputs);
@@ -181,11 +182,8 @@ public class DataflowVisitor extends ScriptVisitorSupport {
             elseScope = vc.popScope();
         }
         else {
-            // if there is no else branch, then the set of active symbols
-            // after the if statement is the union of the active symbols
-            // from before the if and the active symbols in the if
             elseSubgraph = null;
-            elseScope = vc.peekScope();
+            elseScope = Map.of();
         }
 
         // apply variables from if and else scopes to current scope

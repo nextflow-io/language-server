@@ -1,0 +1,16 @@
+flowchart TB
+  subgraph " "
+    subgraph params
+      v1["align"]
+    end
+    v2{ }
+    subgraph s1[" "]
+      v3([INDEX])
+      click v3 href "main.nf" _blank
+      v5([ALIGN])
+      click v5 href "main.nf" _blank
+    end
+    v1 --> v2
+    v3 --> v5
+    v2 --> s1
+  end
