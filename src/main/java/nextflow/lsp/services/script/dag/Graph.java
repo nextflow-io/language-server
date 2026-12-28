@@ -25,6 +25,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.Stack;
 
+import org.codehaus.groovy.ast.ASTNode;
+import org.codehaus.groovy.ast.MethodNode;
+import org.codehaus.groovy.ast.expr.Expression;
+
 /**
  *
  * @author Ben Sherman <bentshermann@gmail.com>
@@ -51,12 +55,19 @@ class Graph {
     }
 
     public void pushSubgraph() {
-        subgraphs.push(new Subgraph(nextSubgraphId, null));
+        subgraphs.push(new Subgraph(nextSubgraphId, null, null, false));
         nextSubgraphId += 1;
     }
 
-    public void pushSubgraph(Node dn) {
-        subgraphs.push(new Subgraph(nextSubgraphId, dn));
+    /**
+     * Enter a branch of a conditional.
+     *
+     * @param dn
+     * @param condition
+     * @param negated   whether it is the else (or false) branch
+     */
+    public void pushSubgraph(Node dn, Expression condition, boolean negated) {
+        subgraphs.push(new Subgraph(nextSubgraphId, dn, condition, negated));
         nextSubgraphId += 1;
     }
 
@@ -82,13 +93,21 @@ class Subgraph {
 
     public final Node pred;
 
+    /** The condition of the branch, or null for the root subgraph. */
+    public final Expression condition;
+
+    /** Whether the branch is taken when the condition is false. */
+    public final boolean negated;
+
     public final List<Subgraph> subgraphs = new ArrayList<>();
 
     public final Set<Node> nodes = new HashSet<>();
 
-    public Subgraph(int id, Node pred) {
+    public Subgraph(int id, Node pred, Expression condition, boolean negated) {
         this.id = id;
         this.pred = pred;
+        this.condition = condition;
+        this.negated = negated;
     }
 
     public boolean isVerbose() {
@@ -122,6 +141,9 @@ class Node {
 
     public boolean verbose;
 
+    /** The process or workflow call that this node stands for, or null. */
+    public Call call;
+
     public Node(int id, String label, Type type, URI uri, Set<Node> preds) {
         this.id = id;
         this.label = label;
@@ -151,3 +173,19 @@ class Node {
         return String.format("id=%s,label='%s',type=%s,preds=%s", id, label, type, predIds);
     }
 }
+
+
+/**
+ * A process or workflow call.
+ *
+ * @param node          the call, or the name of the callee in a pipeline (`x | FOO`)
+ * @param definition
+ * @param takes         the node of each argument of an expanded workflow call
+ * @param emits         the node of each output of an expanded workflow call, by name
+ */
+record Call(
+    ASTNode node,
+    MethodNode definition,
+    List<Node> takes,
+    Map<String,Node> emits
+) {}

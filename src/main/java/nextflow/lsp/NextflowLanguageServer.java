@@ -42,6 +42,7 @@ import nextflow.lsp.services.config.ConfigLinkProvider;
 import nextflow.lsp.services.config.ConfigSemanticTokensProvider;
 import nextflow.lsp.services.script.ConfigPreviewProvider;
 import nextflow.lsp.services.script.ScriptCallHierarchyProvider;
+import nextflow.lsp.services.script.PipelinePreviewProvider;
 import nextflow.lsp.services.script.ScriptCodeActionProvider;
 import nextflow.lsp.services.script.ScriptCodeLensProvider;
 import nextflow.lsp.services.script.ScriptCompletionProvider;
@@ -145,6 +146,8 @@ public class NextflowLanguageServer implements LanguageServer, LanguageClientAwa
 
     private static final String PREVIEW_DAG = "nextflow.server.previewDag";
 
+    private static final String PREVIEW_PIPELINE = "nextflow.server.previewPipeline";
+
     private static final String PREVIEW_WORKSPACE = "nextflow.server.previewWorkspace";
 
     private static Logger log = Logger.getInstance();
@@ -215,6 +218,7 @@ public class NextflowLanguageServer implements LanguageServer, LanguageClientAwa
         var commands = List.of(
             PREVIEW_CONFIG,
             PREVIEW_DAG,
+            PREVIEW_PIPELINE,
             PREVIEW_WORKSPACE
         );
         var executeCommandOptions = new ExecuteCommandOptions(commands);
@@ -514,6 +518,15 @@ public class NextflowLanguageServer implements LanguageServer, LanguageClientAwa
                     .map(ast -> new ScriptCodeLensProvider(ast).previewDag(uri, name, configuration.dagDirection(), configuration.dagVerbose()))
                     .orElse(null);
             });
+        }
+        if( PREVIEW_PIPELINE.equals(command) && arguments.size() == 2 ) {
+            var uri = ClientUris.canonical(JsonUtils.getString(arguments.get(0)));
+            var name = JsonUtils.getString(arguments.get(1));
+            return fileRequest(PREVIEW_PIPELINE, uri, null, (ctx) ->
+                ctx.project().scripts()
+                    .map(ast -> new PipelinePreviewProvider(ast, ctx.cancelChecker()).previewPipeline(uri, name))
+                    .map(response -> ClientUris.pipeline(response, ctx.clientUri()))
+                    .orElse(null));
         }
         if( PREVIEW_CONFIG.equals(command) && arguments.size() == 4 ) {
             var uri = ClientUris.canonical(JsonUtils.getString(arguments.get(0)));
