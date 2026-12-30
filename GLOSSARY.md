@@ -68,6 +68,14 @@ Terms of the language server. Nextflow language terms (process, workflow, config
 **View**
 : The read-only `ProjectView`, `ScriptView`, or `ConfigView` that a provider receives. Valid only during the request body, on the engine thread.
 
+## Previews
+
+**DAG preview**
+: The dataflow graph of one workflow as a Mermaid diagram, from the `previewDag` command. A subworkflow call is a single node.
+
+**Pipeline graph**
+: The processes of a workflow and of every subworkflow that it calls, across scripts, connected by dataflow. Returned as structured data by the `previewPipeline` command. See [ADR 20261223](docs/adr/20261223-pipeline-graph.md).
+
 ## Plugins
 
 **Plugin spec**

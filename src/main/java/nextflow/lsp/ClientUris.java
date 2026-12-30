@@ -15,12 +15,16 @@
  */
 package nextflow.lsp;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.UnaryOperator;
 
 import com.google.gson.JsonPrimitive;
 import nextflow.lsp.engine.Uris;
+import nextflow.lsp.services.script.PipelinePreviewProvider;
+import nextflow.lsp.services.script.dag.PipelineGraph;
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyItem;
 import org.eclipse.lsp4j.CallHierarchyOutgoingCall;
@@ -160,6 +164,30 @@ final class ClientUris {
             .toList();
         command.setArguments(arguments);
         return command;
+    }
+
+    static PipelinePreviewProvider.Response pipeline(PipelinePreviewProvider.Response response, UnaryOperator<String> clientUri) {
+        var graph = response.result();
+        if( graph == null )
+            return response;
+        for( var node : graph.nodes() )
+            call(node.definition(), node.call(), node.conditions(), clientUri);
+        for( var subworkflow : graph.subworkflows() )
+            call(subworkflow.definition(), subworkflow.call(), subworkflow.conditions(), clientUri);
+        var scripts = graph.scripts().stream()
+            .map(script -> new PipelineGraph.Script(clientUri.apply(script.uri()), script.errors()))
+            .toList();
+        return new PipelinePreviewProvider.Response(new PipelineGraph(graph.nodes(), graph.edges(), graph.subworkflows(), scripts), null);
+    }
+
+    private static void call(Location definition, Location call, List<PipelineGraph.Condition> conditions, UnaryOperator<String> clientUri) {
+        var locations = new ArrayList<Location>();
+        locations.add(definition);
+        locations.add(call);
+        if( conditions != null )
+            conditions.forEach(condition -> locations.add(condition.location()));
+        locations.removeIf(Objects::isNull);
+        locations(locations, clientUri);
     }
 
 }

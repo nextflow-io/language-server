@@ -15,10 +15,12 @@
  */
 package nextflow.lsp.services.script.dag;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -58,6 +60,7 @@ import static nextflow.script.ast.ASTUtils.*;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.*;
 
 /**
+ * Build the dataflow graph of each workflow in a script.
  *
  * @author Ben Sherman <bentshermann@gmail.com>
  * @author Erik Danielsson <danielsson.erik.0@gmail.com>
@@ -70,6 +73,8 @@ public class DataflowVisitor extends ScriptVisitorSupport {
 
     private boolean verbose;
 
+    private boolean expandWorkflowCalls;
+
     private Map<String,Graph> graphs = new HashMap<>();
 
     private Stack<Set<Node>> stackPreds = new Stack<>();
@@ -77,9 +82,24 @@ public class DataflowVisitor extends ScriptVisitorSupport {
     private VariableContext vc = new VariableContext();
 
     public DataflowVisitor(SourceUnit sourceUnit, ScriptView ast, boolean verbose) {
+        this(sourceUnit, ast, verbose, false);
+    }
+
+    /**
+     * @param sourceUnit
+     * @param ast
+     * @param verbose
+     * @param expandWorkflowCalls
+     *      Whether to add a node for each take and emit of a workflow call,
+     *      so that the graph can be joined with the graph of the callee. In
+     *      this case, conditions are not connected to the values that depend
+     *      on them.
+     */
+    DataflowVisitor(SourceUnit sourceUnit, ScriptView ast, boolean verbose, boolean expandWorkflowCalls) {
         this.sourceUnit = sourceUnit;
         this.ast = ast;
         this.verbose = verbose;
+        this.expandWorkflowCalls = expandWorkflowCalls;
 
         stackPreds.push(new HashSet<>());
     }
@@ -167,7 +187,7 @@ public class DataflowVisitor extends ScriptVisitorSupport {
 
         // visit the if branch
         vc.pushScope();
-        current.pushSubgraph(controlDn);
+        current.pushSubgraph(controlDn, node.getBooleanExpression(), false);
         visitWithPreds(node.getIfBlock());
         var ifSubgraph = current.popSubgraph();
         var ifScope = vc.popScope();
@@ -178,7 +198,7 @@ public class DataflowVisitor extends ScriptVisitorSupport {
 
         if( !node.getElseBlock().isEmpty() ) {
             vc.pushScope();
-            current.pushSubgraph(controlDn);
+            current.pushSubgraph(controlDn, node.getBooleanExpression(), true);
             visitWithPreds(node.getElseBlock());
             elseSubgraph = current.popSubgraph();
             elseScope = vc.popScope();
@@ -200,7 +220,7 @@ public class DataflowVisitor extends ScriptVisitorSupport {
         }
 
         // hide if-else statement if both subgraphs are empty
-        if( !verbose && ifSubgraph.isVerbose() && (elseSubgraph == null || elseSubgraph.isVerbose()) ) {
+        if( !verbose && !expandWorkflowCalls && ifSubgraph.isVerbose() && (elseSubgraph == null || elseSubgraph.isVerbose()) ) {
             controlDn.verbose = true;
             for( var name : outputs )
                 getSymbol(name).preds.addAll(controlPreds);
@@ -225,9 +245,7 @@ public class DataflowVisitor extends ScriptVisitorSupport {
 
         var defNode = (MethodNode) node.getNodeMetaData(ASTNodeMarker.METHOD_TARGET);
         if( defNode instanceof WorkflowNode || defNode instanceof ProcessNode ) {
-            var preds = visitWithPreds(node.getArguments());
-            var dn = addNode(name, Node.Type.OPERATOR, defNode, preds);
-            vc.putSymbol(name, dn);
+            visitCall(name, node, defNode, asMethodCallArguments(node));
             return;
         }
 
@@ -291,15 +309,51 @@ public class DataflowVisitor extends ScriptVisitorSupport {
         if( rhs instanceof VariableExpression ve ) {
             var defNode = asMethodVariable(ve.getAccessedVariable());
             if( defNode instanceof WorkflowNode || defNode instanceof ProcessNode ) {
-                var label = ve.getName();
-                var preds = visitWithPreds(lhs);
-                var dn = addNode(label, Node.Type.OPERATOR, defNode, preds);
-                vc.putSymbol(label, dn);
+                visitCall(ve.getName(), ve, defNode, List.of(lhs));
                 return;
             }
         }
 
         super.visitBinaryExpression(node);
+    }
+
+    private void visitCall(String label, ASTNode node, MethodNode defNode, List<Expression> args) {
+        if( expandWorkflowCalls && defNode instanceof WorkflowNode wn ) {
+            visitWorkflowCall(label, node, wn, args);
+            return;
+        }
+        var preds = visitWithPreds(args);
+        var dn = addNode(label, Node.Type.OPERATOR, defNode, preds);
+        dn.call = new Call(node, defNode, List.of(), Map.of());
+        vc.putSymbol(label, dn);
+    }
+
+    /**
+     * Add a node for the call, preceded by a node for each take and
+     * followed by a node for each emit.
+     */
+    private void visitWorkflowCall(String label, ASTNode node, WorkflowNode workflow, List<Expression> args) {
+        var argPreds = args.stream().map(arg -> visitWithPreds(arg)).toList();
+        var params = workflow.getParameters();
+        var takes = new ArrayList<Node>();
+        for( int i = 0; i < params.length; i++ ) {
+            // if the arguments don't match the takes, any argument can reach any take
+            var preds = args.size() == params.length
+                ? argPreds.get(i)
+                : argPreds.stream().flatMap(Set::stream).collect(Collectors.toSet());
+            takes.add(current.addNode(params[i].getName(), Node.Type.NAME, null, preds));
+        }
+
+        var dn = addNode(label, Node.Type.OPERATOR, workflow, new HashSet<>(takes));
+        vc.putSymbol(label, dn);
+
+        var emits = new LinkedHashMap<String,Node>();
+        for( var stmt : asBlockStatements(workflow.emits) ) {
+            var name = typedOutputName(((ExpressionStatement) stmt).getExpression());
+            if( name != null )
+                emits.put(name, current.addNode(name, Node.Type.NAME, null, new HashSet<>(Set.of(dn))));
+        }
+        dn.call = new Call(node, workflow, takes, emits);
     }
 
     @Override
@@ -312,18 +366,18 @@ public class DataflowVisitor extends ScriptVisitorSupport {
         var controlPreds = visitWithPreds(node.getBooleanExpression());
         var controlDn = current.addNode("", Node.Type.CONTROL, null, controlPreds);
 
-        current.pushSubgraph(controlDn);
+        current.pushSubgraph(controlDn, node.getBooleanExpression(), false);
         var truePreds = visitWithPreds(node.getTrueExpression());
         var trueSubgraph = current.popSubgraph();
         currentPreds().addAll(truePreds);
 
-        current.pushSubgraph(controlDn);
+        current.pushSubgraph(controlDn, node.getBooleanExpression(), true);
         var falsePreds = visitWithPreds(node.getFalseExpression());
         var falseSubgraph = current.popSubgraph();
         currentPreds().addAll(falsePreds);
 
         // hide ternary expression if both subgraphs are empty
-        if( trueSubgraph.isVerbose() && falseSubgraph.isVerbose() ) {
+        if( !expandWorkflowCalls && trueSubgraph.isVerbose() && falseSubgraph.isVerbose() ) {
             controlDn.verbose = true;
             currentPreds().addAll(controlPreds);
         }
@@ -440,6 +494,14 @@ public class DataflowVisitor extends ScriptVisitorSupport {
     private void visitWorkflowOut(WorkflowNode workflow, String label, String propName) {
         if( propName == null ) {
             addOperatorPred(label, workflow);
+            return;
+        }
+        if( expandWorkflowCalls ) {
+            // a workflow that is called in several branches stands for all of its outputs
+            var dn = getSymbol(label);
+            var source = dn != null && dn.call != null ? dn.call.emits().get(propName) : dn;
+            if( source != null )
+                currentPreds().add(source);
             return;
         }
         asBlockStatements(workflow.emits).stream()

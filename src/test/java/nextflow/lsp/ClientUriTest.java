@@ -15,8 +15,12 @@
  */
 package nextflow.lsp;
 
+import java.util.Arrays;
 import java.util.stream.Stream;
 
+import com.google.gson.JsonNull;
+import com.google.gson.JsonPrimitive;
+import nextflow.lsp.services.script.PipelinePreviewProvider;
 import org.eclipse.lsp4j.CallHierarchyPrepareParams;
 import org.eclipse.lsp4j.CodeLensParams;
 import org.eclipse.lsp4j.DefinitionParams;
@@ -116,6 +120,20 @@ class ClientUriTest {
         var lenses = server.call((s) -> s.codeLens(new CodeLensParams(document)));
         assertThat(lenses).isNotEmpty().allSatisfy(lens ->
             assertThat(lens.getCommand().getArguments().get(0).toString()).isEqualTo("\"" + clientUri + "\""));
+    }
+
+    @ParameterizedTest
+    @MethodSource("clientDirs")
+    void locatePipelineNodesByTheirClientUri(String dir, String encodedDir) {
+        var server = start(dir, encodedDir);
+        var clientUri = server.uri("") + encodedDir + "/main.nf";
+        var arguments = Arrays.<Object>asList(new JsonPrimitive(clientUri), JsonNull.INSTANCE);
+        var response = (PipelinePreviewProvider.Response) TestUtils.executeCommand(server, "nextflow.server.previewPipeline", arguments);
+
+        var subworkflow = response.result().subworkflows().get(0);
+        assertThat(subworkflow.call().getUri()).isEqualTo(clientUri);
+        assertThat(subworkflow.definition().getUri()).isEqualTo(server.uri(dir + "/mod.nf"));
+        assertThat(response.result().scripts()).extracting(s -> s.uri()).containsExactly(clientUri, server.uri(dir + "/mod.nf"));
     }
 
 }
