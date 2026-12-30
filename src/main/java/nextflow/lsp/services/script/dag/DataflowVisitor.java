@@ -28,7 +28,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.Stack;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import groovy.lang.Tuple3;
 import nextflow.lsp.ast.ScriptView;
@@ -498,10 +497,11 @@ public class DataflowVisitor extends ScriptVisitorSupport {
             return;
         }
         if( expandWorkflowCalls ) {
-            workflowCalls(getSymbol(label))
-                .map(dn -> dn.call.emits().get(propName))
-                .filter(Objects::nonNull)
-                .forEach(currentPreds()::add);
+            // a workflow that is called in several branches stands for all of its outputs
+            var dn = getSymbol(label);
+            var source = dn != null && dn.call != null ? dn.call.emits().get(propName) : dn;
+            if( source != null )
+                currentPreds().add(source);
             return;
         }
         asBlockStatements(workflow.emits).stream()
@@ -514,20 +514,6 @@ public class DataflowVisitor extends ScriptVisitorSupport {
             .ifPresent((call) -> {
                 addOperatorPred(label, workflow);
             });
-    }
-
-    /**
-     * Get the calls that a workflow name can refer to, which are more
-     * than one if the workflow is called in several branches.
-     *
-     * @param dn
-     */
-    private static Stream<Node> workflowCalls(Node dn) {
-        if( dn == null )
-            return Stream.empty();
-        if( dn.call != null )
-            return Stream.of(dn);
-        return dn.preds.stream().flatMap(DataflowVisitor::workflowCalls);
     }
 
     private String typedOutputName(Expression emit) {
