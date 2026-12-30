@@ -270,26 +270,9 @@ public class PipelineGraphBuilder {
             return "";
         var text = source.strip();
         // the condition of an if statement includes its parentheses
-        return isEnclosed(text) ? text.substring(1, text.length() - 1).strip() : text;
-    }
-
-    /**
-     * Whether the first parenthesis of an expression is closed by the last
-     * one, unlike `(a) && (b)`.
-     */
-    private static boolean isEnclosed(String text) {
-        if( !text.startsWith("(") || !text.endsWith(")") )
-            return false;
-        int depth = 0;
-        for( int i = 0; i < text.length() - 1; i++ ) {
-            if( text.charAt(i) == '(' )
-                depth++;
-            else if( text.charAt(i) == ')' )
-                depth--;
-            if( depth == 0 )
-                return false;
-        }
-        return true;
+        return text.startsWith("(") && text.endsWith(")")
+            ? text.substring(1, text.length() - 1).strip()
+            : text;
     }
 
     private static Location location(ASTNode node, URI uri) {
