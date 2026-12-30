@@ -1,0 +1,26 @@
+flowchart TB
+  subgraph FIRST
+    v0([INDEX])
+    click v0 href "main.nf" _blank
+    v2([ALIGN])
+    click v2 href "main.nf" _blank
+    v0 --> v2
+  end
+
+flowchart TB
+  subgraph SECOND
+    subgraph take
+      v0["build"]
+    end
+    v1{ }
+    subgraph s1[" "]
+      v2([INDEX])
+      click v2 href "main.nf" _blank
+    end
+    subgraph emit
+      v4["index"]
+    end
+    v0 --> v1
+    v2 --> v4
+    v1 --> s1
+  end

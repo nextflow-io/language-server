@@ -19,7 +19,9 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.Stack;
@@ -108,6 +110,7 @@ public class DataflowVisitor extends ScriptVisitorSupport {
     @Override
     public void visitWorkflow(WorkflowNode node) {
         current = new Graph();
+        vc = new VariableContext();
         inEntry = node.isEntry();
         var name = node.isEntry() ? "<entry>" : node.getName();
         visitWorkflowTakes(node, current.inputs);
@@ -181,11 +184,8 @@ public class DataflowVisitor extends ScriptVisitorSupport {
             elseScope = vc.popScope();
         }
         else {
-            // if there is no else branch, then the set of active symbols
-            // after the if statement is the union of the active symbols
-            // from before the if and the active symbols in the if
             elseSubgraph = null;
-            elseScope = vc.peekScope();
+            elseScope = Map.of();
         }
 
         // apply variables from if and else scopes to current scope
@@ -259,14 +259,15 @@ public class DataflowVisitor extends ScriptVisitorSupport {
 
     private Set<String> getAssignmentTargets(Expression node) {
         // e.g. (x, y, z) = xyz
-        if( node instanceof TupleExpression te ) {
-            return te.getExpressions().stream()
-                .map(el -> getAssignmentTarget(el).getName())
-                .collect(Collectors.toSet());
-        }
-        else {
-            return Set.of(getAssignmentTarget(node).getName());
-        }
+        var targets = node instanceof TupleExpression te
+            ? te.getExpressions()
+            : List.of(node);
+        return targets.stream()
+            .map(el -> getAssignmentTarget(el))
+            // e.g. file('foo.txt').text = 'foo'
+            .filter(Objects::nonNull)
+            .map(target -> target.getName())
+            .collect(Collectors.toSet());
     }
 
     private VariableExpression getAssignmentTarget(Expression node) {

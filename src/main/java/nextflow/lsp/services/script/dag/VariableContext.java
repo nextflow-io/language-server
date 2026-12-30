@@ -36,13 +36,6 @@ class VariableContext {
     }
 
     /**
-     * Get the current scope.
-     */
-    public Map<String,Variable> peekScope() {
-        return scopes.peek();
-    }
-
-    /**
      * Enter a new scope, inheriting all symbols defined
      * in the parent scope.
      */
@@ -59,12 +52,14 @@ class VariableContext {
     }
 
     /**
-     * Get the active instance of a given symbol.
+     * Get the active instance of a given symbol, i.e. from
+     * the innermost scope that assigns it.
      *
      * @param name
      */
     public Variable getSymbol(String name) {
-        for( var scope : scopes ) {
+        for( int i = scopes.size() - 1; i >= 0; i-- ) {
+            var scope = scopes.get(i);
             if( scope.containsKey(name) )
                 return scope.get(name);
         }
@@ -106,26 +101,33 @@ class VariableContext {
     /**
      * Merge two conditional scopes into the current scope.
      *
+     * A symbol that is assigned in only one branch keeps its value from
+     * before the conditional (if any) in the other branch, so both values
+     * are propagated.
+     *
      * @param ifScope
      * @param elseScope
      */
     public Set<String> mergeConditionalScopes(Map<String,Variable> ifScope, Map<String,Variable> elseScope) {
+        var names = new HashSet<String>(ifScope.keySet());
+        names.addAll(elseScope.keySet());
+
         var allSymbols = new HashMap<String,Variable>();
 
-        // add symbols from if scope
-        ifScope.forEach((name, variable) -> {
+        for( var name : names ) {
+            var before = getSymbol(name);
+            var ifVariable = ifScope.getOrDefault(name, before);
+            var elseVariable = elseScope.getOrDefault(name, before);
+            var variable = ifVariable == null ? elseVariable
+                : elseVariable == null ? ifVariable
+                : ifVariable.union(elseVariable);
+
+            // skip symbols that are local to a branch
             if( variable.depth > currentDepth() )
-                return;
+                continue;
 
-            // propagate symbols that are definitely assigned
-            var other = elseScope.get(name);
-            if( other != null )
-                allSymbols.put(name, variable.union(other));
-
-            // TODO: variables assigned in if but not else (or outside scope) are not definitely assigned
-        });
-
-        // TODO: variables assigned in else but not if are not definitely assigned
+            allSymbols.put(name, variable);
+        }
 
         // add merged symbols to current scope
         scopes.peek().putAll(allSymbols);
