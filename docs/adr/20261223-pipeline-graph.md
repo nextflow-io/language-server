@@ -18,13 +18,6 @@ The DAG preview shows one workflow at a time. A subworkflow call is a single nod
 - A pipeline takes one request per script. The files can change between requests, so the parts may not match each other.
 - The response contains source code but no locations, so the extension searches the text of a file to find a definition or a condition.
 
-Measured with #151 on the current nf-core pipelines:
-
-| Pipeline | Requests | Response size | of which source code |
-|---|---|---|---|
-| nf-core/rnaseq | 106 | 682 KB | 339 KB |
-| nf-core/sarek | 207 | 1225 KB | 590 KB |
-
 ## Goals
 
 - Return the process graph of an entry workflow or a named workflow, across all the scripts that it includes, in one response.
@@ -35,10 +28,8 @@ Measured with #151 on the current nf-core pipelines:
 ## Non-goals
 
 - Layout, colors, and collapsing. These belong to the client.
-- Where the MetroFlow code lives, and whether it replaces the Mermaid preview. These are decisions for the VS Code extension.
 - Evaluating conditions. Every branch is included, and conditions are shown as source text.
 - Showing operators and intermediate variables. The DAG preview shows the variables of a single workflow in verbose mode, and no preview shows operators.
-- Naming the output that an edge comes from. Named process outputs are on their way out of the language.
 
 ## Considered options
 
@@ -47,7 +38,6 @@ Measured with #151 on the current nf-core pipelines:
 This is the design of #151.
 
 - Good, because it is already implemented and works.
-- Good, because a client can cache each script, and request only the scripts that changed.
 - Bad, because every client has to implement the joining rules.
 - Bad, because the response has to expose the internals of the dataflow graph, such as control nodes and `take:` / `emit:` labels, which makes them hard to change.
 
@@ -56,14 +46,6 @@ This is the design of #151.
 - Good, because the joining rules are next to the dataflow analysis, and can be tested with it.
 - Good, because one request sees one consistent state of the files.
 - Bad, because every update recomputes the whole graph, on the engine thread.
-
-### A metro map from the server
-
-The server returns the input format of MetroFlow, including station positions.
-
-- Good, because the client only has to draw it.
-- Bad, because it ties the server to one renderer.
-- Bad, because the layout depends on what the client shows, such as font sizes and collapsed subworkflows.
 
 ## Solution
 
@@ -75,7 +57,7 @@ Add a `nextflow.server.previewPipeline` command, which joins the scripts on the 
 
 The arguments are the URI of a script and the name of a workflow, or null for the entry workflow. These are the same arguments as `previewDag`, so both can be offered as code lenses on a workflow.
 
-The command needs `Need.FILE`: the request file and its transitive dependencies, which include every script that the graph can reach. It doesn't wait for the project to be indexed, and needs no change to the engine.
+The command needs `Need.FILE`: the request file and its transitive dependencies, which include every script that the graph can reach. It doesn't wait for the project to be indexed.
 
 ### Graph
 
@@ -85,7 +67,7 @@ The response is a flat list of nodes, edges, and subworkflows.
 - An **edge** connects two nodes when the output of one can reach the other through any number of channels, operators, and subworkflow calls, without passing through another process.
 - A **subworkflow** is a workflow call. Nodes and subworkflows refer to the subworkflow that contains them with `parent`.
 
-A process or subworkflow is identified by its fully qualified name, such as `RNASEQ:ALIGN_STAR:SAMTOOLS_SORT`, which uses include aliases as Nextflow does at runtime. This is also the qualified name that `previewConfig` takes, so a client can open the resolved config of a process from the graph. The same name can be called in two branches of an if statement, so the identifier of a later call gets a suffix (`#2`), and `name` is always the name without it. When a named workflow is requested, its name is the first part of the qualified names, as if it was called from an entry workflow.
+A process or subworkflow is identified by its fully qualified name, such as `RNASEQ:ALIGN_STAR:SAMTOOLS_SORT`, which uses include aliases as Nextflow does at runtime. The same name can be called in two branches of an if statement, so the identifier of a later call gets a suffix (`#2`), and `name` is always the name without it. When a named workflow is requested, its name is the first part of the qualified names, as if it was called from an entry workflow.
 
 Edges are always between nodes, never subworkflows. To draw a collapsed subworkflow, a client replaces the endpoints inside it with the subworkflow and removes duplicates. No request is needed to collapse or expand.
 
@@ -95,7 +77,7 @@ A node or subworkflow lists the conditions of the branches that contain its call
 
 ### Locations
 
-Nodes, subworkflows, and conditions have an LSP `Location` instead of source code. A client that shows the source reads it from the document. A process or subworkflow has two locations: `definition`, and `call`. As with every response, URIs are mapped back to client URIs.
+Nodes, subworkflows, and conditions have an LSP `Location` instead of source code. A process or subworkflow has two locations: `definition`, and `call`. As with every response, URIs are mapped back to client URIs.
 
 ### Errors
 
@@ -109,25 +91,7 @@ The server doesn't push updates. A client requests the graph again when one of t
 
 ## Example
 
-`main.nf`:
-
-```nextflow
-include { ALIGN } from './align.nf'
-
-params {
-    reads: Path
-    skip_qc: Boolean
-}
-
-workflow {
-    ALIGN(params.reads)
-    if( !params.skip_qc ) {
-        QC(ALIGN.out.bam)
-    }
-}
-```
-
-where `QC` is a process defined further down, and `ALIGN` calls the processes `STAR` and then `SORT`, and emits the output of `SORT` as `bam`. Locations are shortened to the file and line:
+A pipeline that calls `ALIGN` with a param, and `QC` in an if statement. Locations are shortened to the file and line:
 
 ```json
 {
@@ -144,15 +108,6 @@ where `QC` is a process defined further down, and `ALIGN` calls the processes `S
         "conditions": []
       },
       {
-        "id": "ALIGN:SORT",
-        "kind": "process",
-        "name": "ALIGN:SORT",
-        "parent": "ALIGN",
-        "definition": "sort.nf:1",
-        "call": "align.nf:10",
-        "conditions": []
-      },
-      {
         "id": "QC",
         "kind": "process",
         "name": "QC",
@@ -165,69 +120,33 @@ where `QC` is a process defined further down, and `ALIGN` calls the processes `S
     ],
     "edges": [
       { "source": "params.reads", "target": "ALIGN:STAR" },
-      { "source": "ALIGN:STAR", "target": "ALIGN:SORT" },
-      { "source": "ALIGN:SORT", "target": "QC" }
+      { "source": "ALIGN:STAR", "target": "QC" }
     ],
     "subworkflows": [
-      {
-        "id": "ALIGN",
-        "name": "ALIGN",
-        "definition": "align.nf:4",
-        "call": "main.nf:9",
-        "conditions": []
-      }
+      { "id": "ALIGN", "name": "ALIGN", "definition": "align.nf:4", "call": "main.nf:9", "conditions": [] }
     ],
     "scripts": [
       { "uri": "main.nf", "errors": false },
       { "uri": "align.nf", "errors": false },
-      { "uri": "star.nf", "errors": false },
-      { "uri": "sort.nf", "errors": false }
+      { "uri": "star.nf", "errors": false }
     ]
   }
 }
 ```
 
-`skip_qc` is not a node, because it only affects a condition and its value doesn't reach a process.
-
 ## Rationale & discussion
-
-### Implementation
-
-`DataflowVisitor` builds one dataflow graph per workflow, as for the DAG preview, but adds a node for each take and emit of a workflow call. `PipelineGraphBuilder` starts from the requested workflow, copies the graph of each callee and connects it to the takes and emits of the call. Then it connects the processes, inputs, and outputs through everything in between. The joining rules come from the TypeScript code of the [extension branch](https://github.com/George-Marchment/vscode-language-nextflow/tree/metroflow-without-bioflow).
-
-A script is visited once per request, even if its workflows are called many times.
 
 ### Cost on the engine thread
 
-The graph is computed on the engine thread, so it delays other requests such as hover and completion. Measured in the client, on a server that has finished indexing:
-
-| Pipeline | Scripts | First request | Later requests | Response size |
-|---|---|---|---|---|
-| nf-core/rnaseq | 106 | 71 ms | 15-40 ms | 425 KB |
-| nf-core/sarek | 212 | 92 ms | 20-60 ms | 1110 KB |
-
-This is fast enough to compute the graph from scratch each time. If that changes, the dataflow graphs of each script can be cached by its stamp. The command takes the `CancelChecker`, and checks it for each subworkflow call.
+The graph is computed on the engine thread, so it delays other requests such as hover and completion. On a server that has finished indexing, a request takes 15-40 ms for nf-core/rnaseq and 20-60 ms for nf-core/sarek, which is fast enough to compute the graph from scratch each time. If that changes, the dataflow graphs of each script can be cached by its stamp.
 
 ### Size of the graph
 
-Removing the nodes between processes multiplies edges, because every process that feeds a mixed channel is connected to every process that reads it. With the fix in [#204](https://github.com/nextflow-io/language-server/pull/204), rnaseq has 180 processes and 1,405 edges between them, and sarek has 353 processes and 3,583 edges.
-
-Laying out the expanded graph of sarek with Graphviz took 29 s (measured with #151, which had 3,456 edges). The collapsed graph is much smaller:
-
-| Pipeline | Subworkflows expanded | Nodes | Edges |
-|---|---|---|---|
-| nf-core/rnaseq | one level | 3 | 3 |
-| | two levels | 69 | 304 |
-| | all | 180 | 1,405 |
-| nf-core/sarek | one level | 6 | 8 |
-| | two levels | 50 | 176 |
-| | all | 353 | 3,583 |
-
-A client should therefore start with subworkflows collapsed, and lay out only what is shown. This is why collapsing must not need another request.
+Every process that feeds a mixed channel is connected to every process that reads it, so the graph has many more edges than the pipeline has channels: sarek has 353 processes and 3,583 edges between them. A client should start with subworkflows collapsed, and lay out only what is shown. This is why collapsing must not need another request.
 
 ### Precision
 
-The graph is an approximation, and prefers an extra edge to a missing one. For example, when a workflow is assigned to a variable (`x = ALIGN`) and its output is used through the variable (`x.out.bam`), the edge comes from every output of the workflow. This can be improved in `DataflowVisitor` without changing the response.
+The graph is an approximation, and prefers an extra edge to a missing one. For example, when a workflow is assigned to a variable (`x = ALIGN`) and its output is used through the variable (`x.out.bam`), the edge comes from every output of the workflow. The same applies to a workflow that is called in several branches. This can be improved in `DataflowVisitor` without changing the response.
 
 ## Open questions
 
